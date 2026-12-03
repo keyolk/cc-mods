@@ -1015,7 +1015,7 @@ test('the cockpit tabs draw a valid tree on terminal and desktop', async ($, on)
 
 test('focus moves out of the cockpit onto engine stops are refused, moves between its own elements pass', async ($, on) => {
   baseStubs(on)
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' } as any, () => ({}))
   await $.session.start({ surface: null, isInteractive: false, cwd: '/work' })
   const out = await $.ui.focus({ component: 'Pane', requestId: 'cc-cockpit', origin: { kind: 'person' } } as any)
   expect(out).toEqual({ deny: 'focus stays in the cockpit' })
@@ -3299,7 +3299,7 @@ test('a fork taken while the prompt still runs stops it here and moves it; taken
 
 test('the Web tab go field opens a picker of this session URLs; typing narrows it, a press opens one', { options: { browserEmbed: true } } as any, async ($, on) => {
   baseStubs(on, { pane: '%42' })
-  on('ui.focus', () => ({ value: {} }) as any)
+  on('ui.focus', { plugin: '*' } as any, () => ({ value: {} }) as any)
   mock.clock(on)
   on('store.keys', () => ({ value: [] }))
   on('turn.start', (_$: any, e: any) => ({ turnId: e.turnId }))
@@ -3706,7 +3706,7 @@ test('coordinator: /coord on registers the tools; a spawn reads its arguments of
   await $.session.start({ surface: null, isInteractive: true, cwd: '/work' })
   const cmd = (args: string) => ({ command: 'coord', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } }) as any
   await $.command.run(cmd('on'))
-  expect(registered).toEqual(['coord_roster', 'coord_route', 'coord_spawn', 'coord_send', 'coord_answer', 'coord_close', 'coord_review'])
+  expect(registered.filter((n) => n !== 'outbox')).toEqual(['coord_roster', 'coord_route', 'coord_spawn', 'coord_send', 'coord_answer', 'coord_close', 'coord_review'])
   const call = (input: Record<string, unknown>) => $.tool.call({ tool: 'mcp__cc-mods__coord_spawn', ...input } as any).catch((err: unknown) => ({ error: String(err) }))
   const over: any = await call({ slug: 'tmc-x', model: 'sonnet', effort: 'max', brief: 'b', repo_dir: '/src/tmc' })
   expect(JSON.stringify(over)).toContain('above the limit high')
@@ -3862,4 +3862,26 @@ test('coordinator: a timed /god already on becomes the coordinator default on /c
   await cmd('god', 'off')
   expect(policyRuns().slice(n)).toEqual(['mode default', 'block gh_merge', 'block prod_eks_write', 'block slack_send', 'block tmux_window_escape', 'allow auto_continue'])
   await $.session.end({ reason: 'prompt_input_exit', sessionId: 'sid-1', resume: {} } as any)
+})
+
+test('outbox: a staged message waits in Now › Needs you and In/Out with its text; send types the answer, a matching Slack send clears it', async ($, on) => {
+  const submitted: string[] = []
+  const store: Record<string, unknown> = {}
+  baseStubs(on, { submitted, store })
+  on('ui.focus', { plugin: '*' } as any, () => ({ value: {} }) as any)
+  on('tool.call', () => ({ result: { content: [{ type: 'text', text: 'sent' }] } }))
+  await $.session.start({ surface: null, isInteractive: false, cwd: '/work' })
+  const staged: any = await $.tool.call({ tool: 'mcp__cc-mods__outbox', via: 'slack', target: '#team-x', channel: 'C0AR17WDTQ9', thread: '1791964929.501939', text: 'Check: the TTL move\nRisk: none', why: 'approve PR' } as any)
+  expect(staged.result).toContain('staged as outbox ')
+  const id = /outbox (ob[0-9a-z]+)/.exec(staged.result)![1]!
+  const ui = await $.ui.mount<'terminal', 'Pane'>({ ...COCKPIT, surface: 'terminal' } as any)
+  const key = 'ob-outbox:' + id
+  expect(await ui.find({ key: key + '-send' })).toBeDefined()
+  await ui.press({ key: key + '-send' })
+  for (let i = 0; i < 200 && !submitted.length; i++) await Promise.resolve()
+  expect(submitted[0]).toBe('보내: outbox ' + id + ' (#team-x) — 보여 준 전문 그대로 보내.')
+  await $.tool.call({ tool: 'mcp__claude_ai_Slack__slack_send_message', channel_id: 'C0AR17WDTQ9', thread_ts: '1791964929.501939', message: 'Check: the TTL move\nRisk: none' } as any)
+  for (let i = 0; i < 200 && (await ui.find({ key: key + '-send' })); i++) await Promise.resolve()
+  expect(await ui.find({ key: key + '-send' })).toBeUndefined()
+  await ui.unmount()
 })
