@@ -126,7 +126,7 @@ export type HomeView = {
   onOutbox?: (o: OutboxOutput, action: 'send' | 'edit' | 'drop', notes?: string) => void
 }
 
-const KIND_GLYPH: Record<OutputKind, string> = { pr: '⇄', artifact: '◰', scratch: '✎', ticket: '◇', slack: '#', link: '↗', bg: '⚙', commit: '●', file: '✎', exp: '▣', outbox: '↑' }
+const KIND_GLYPH: Record<OutputKind, string> = { pr: '⇄', artifact: '◰', scratch: '✎', ticket: '◇', slack: '#', link: '↗', bg: '⚙', commit: '●', file: '✎', exp: '▣', outbox: '↑', paste: '▧' }
 
 const isRunning = (a: AgentNode) => a.status === 'running' || a.status === 'background'
 

@@ -5,6 +5,7 @@ import { expFromAnswer, expFromTool, expNeedsYou, expPreview, expStatus, lastMes
 import { alertContexts, alertOf, rcaGrants, restoreArgvs } from '../hooks/lib/rca'
 import { identityText } from '../hooks/lib/identity'
 import { cockpitColumns } from '../hooks/lib/layout'
+import { convertCommand, imageNumbers, pasteOutput, pastePath, promptGist } from '../hooks/lib/pastes'
 // Pure library tests: no engine, just functions.
 import { expect, test } from 'claude-code/testing'
 
@@ -1966,4 +1967,17 @@ test('mcp heal: only servers this session used are reconnected on their own', ()
   expect(healWanted(['claude.ai Slack', 'claude.ai Claude Data', 'rea'], used)).toEqual(['claude.ai Slack'])
   expect(healWanted(['claude_ai_Slack'], used)).toEqual(['claude_ai_Slack'])
   expect(healWanted(['portal'], new Set())).toEqual([])
+})
+
+test('pastes: placeholders in order, one file per image number, non-PNG noted', () => {
+  expect(imageNumbers('look [Image #4] and [Image #5]')).toEqual([4, 5])
+  expect(promptGist('[Image #4] why is this   clipped')).toBe('why is this clipped')
+  expect(pastePath('/d', 's', { n: 2, mediaType: 'image/png', base64: '' }, 0)).toBe('/d/s/image-2.png')
+  expect(pastePath('/d', 's', { mediaType: 'image/png', base64: '' }, 1)).toBe('/d/s/paste-1.png')
+  const o = pasteOutput('/d/s/image-1.png', { n: 1, mediaType: 'image/jpeg', base64: 'A'.repeat(4096) }, '[Image #1] compare', 5, 3072)
+  expect(o.kind).toBe('paste')
+  expect(o.title).toBe('[Image #1] · compare')
+  expect(o.detail).toBe('3 KB · jpg')
+  expect(convertCommand('darwin', 'a.jpg', 'a.png')[0]).toBe('sips')
+  expect(convertCommand('linux', 'a.jpg', 'a.png')[0]).toBe('python3')
 })

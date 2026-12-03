@@ -42,6 +42,7 @@ import { cockpitColumns } from './lib/layout'
 import { RCA_MS, alertOf, rcaGrants, rcaSection, restoreArgvs, type Alert, type Grant, type RcaState } from './lib/rca'
 import { identityText } from './lib/identity'
 import type { LiveTurn } from './views/flow'
+import { convertCommand, extOf, imageNumbers, pasteOutput, pastePath, type PasteImage } from './lib/pastes'
 import { FORK_STALE_AFTER, forkEffect, forkPhase, forkPrompt, movedSection, setAsideMoved, type ForkOffer } from './lib/fork'
 import { parseGoal, type Goal } from './lib/goal'
 import { capAnswers, isHumanPrompt, parseStamps, rebuild, transcriptPath, type BackfillMessage } from './lib/backfill'
@@ -1221,6 +1222,97 @@ async function resumeGod($: any) {
   if (g.coord) return void (god = { ...g, until: Infinity })
   if (g.until <= Date.now()) return endGod($, 'time is up')
   god = { ...g, timer: $.clock.after(g.until - Date.now(), () => void endGod($, 'time is up')) }
+}
+
+// ---- pasted images (lib/pastes.ts) ----
+// Kept under the state folder, one folder per session; In/Out › Inputs ›
+// Pastes lists them and its preview draws them.
+const PASTE_KEEP_DAYS = 14
+let pastesBackfilled = ''
+let pasteMac: boolean | undefined
+
+const pasteDir = () => home + '/.claude/state/cc-mods/pastes'
+
+async function savePaste($: any, img: PasteImage, i: number, prompt: string, at: number, turnId?: string): Promise<Output | undefined> {
+  const path = pastePath(pasteDir(), sid, img, i)
+  const bytes = Math.floor((img.base64.length * 3) / 4)
+  if (await $.fs.exists(path).catch(() => false)) return pasteOutput(path, img, prompt, at, bytes, turnId)
+  const png = img.mediaType.toLowerCase() === 'image/png'
+  const src = png ? path : path.replace(/\.png$/, '.' + extOf(img.mediaType))
+  const dir = path.slice(0, path.lastIndexOf('/'))
+  const mk = await $.process.run(['mkdir', '-p', dir], { timeoutMs: 3000 })
+  if (mk.exitCode !== 0) return void $.ui.log('paste: mkdir ' + dir + ' failed: ' + clip(mk.stderr, 160), { to: 'debug' })
+  await $.fs.write(src, { base64: img.base64 })
+  if (!png) {
+    pasteMac ??= await $.fs.exists('/usr/bin/sips').catch(() => false)
+    const r = await $.process.run(convertCommand(pasteMac ? 'darwin' : 'linux', src, path), { timeoutMs: 15000 })
+    await $.fs.remove(src).catch(() => undefined) // ok: the PNG is what is kept
+    if (r.exitCode !== 0) return void $.ui.log('paste: ' + extOf(img.mediaType) + ' to png failed: ' + clip(r.stderr, 200), { to: 'debug' })
+  }
+  return pasteOutput(path, img, prompt, at, bytes, turnId)
+}
+
+// The images of the prompt being submitted: read now, while the submission
+// is in flight ($.prompt.media answers only then).
+async function capturePastes($: any, e: any) {
+  const atts = ((e.attachments ?? []) as { type: string; mediaType?: string; id?: string }[]).filter((a) => a.type === 'image' && a.id)
+  if (!atts.length) return
+  const text = String(e.text ?? '')
+  const nums = imageNumbers(text)
+  const now = Date.now()
+  const outs: Output[] = []
+  for (const [i, a] of atts.entries()) {
+    let base64 = ''
+    let mediaType = a.mediaType ?? 'image/png'
+    let offset: number | undefined
+    for (let guard = 0; guard < 8; guard++) {
+      const m = await $.prompt.media({ id: a.id!, ...(offset !== undefined ? { offset } : {}) })
+      if (!m || m.deny || m.unreadable) {
+        $.ui.log('paste: image ' + (i + 1) + ' unreadable: ' + (m?.deny ?? m?.unreadable ?? 'no answer'), { to: 'debug' })
+        base64 = ''
+        break
+      }
+      base64 += m.base64
+      mediaType = m.mediaType || mediaType
+      if (m.next === undefined) break
+      offset = m.next
+    }
+    if (!base64) continue
+    const o = await savePaste($, { n: nums[i], mediaType, base64 }, i, text, now + i, currentTurn).catch((err: unknown) => void $.ui.log('paste: save failed: ' + String(err), { to: 'debug' }))
+    if (o) outs.push(o)
+  }
+  await addOutputs($, outs)
+}
+
+// A session the mod did not watch the pastes of (a resume, a reload after
+// them): once per session id, from the transcript file (bin/cc-pastes.py),
+// since $.session.messages holds nothing from before a compaction. Session
+// folders older than PASTE_KEEP_DAYS go.
+async function backfillPastes($: any) {
+  if (!sid || pastesBackfilled === sid) return
+  pastesBackfilled = sid
+  void $.process
+    .run(['sh', '-c', 'd="$1"; [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 -type d -mtime +' + PASTE_KEEP_DAYS + ' -exec rm -rf {} +; true', 'sh', pasteDir()], { timeoutMs: 10000 })
+    .catch(() => undefined)
+  if (((await read($, outputsA)) as Output[]).some((o) => o.kind === 'paste')) return
+  const info = await $.session.info().catch(() => undefined)
+  const jsonl = info?.transcriptPath || transcript
+  if (!jsonl) return
+  const r = await $.process.run(['python3', $.plugin.root + '/bin/cc-pastes.py', jsonl, pasteDir() + '/' + sid, '20'], { timeoutMs: 60000 })
+  if (r.exitCode !== 0) return void $.ui.log('paste backfill failed: ' + clip(r.stderr, 200), { to: 'debug' })
+  const outs: Output[] = []
+  let seq = 0
+  for (const line of r.stdout.split('\n')) {
+    if (!line.trim()) continue
+    try {
+      const x = JSON.parse(line) as { n: number; path: string; prompt: string; at: number; bytes: number; mediaType: string }
+      // A row without a time sorts by order and draws as "earlier".
+      outs.push(pasteOutput(x.path, { n: x.n, mediaType: x.mediaType, base64: '' }, x.prompt, x.at || ++seq, x.bytes))
+    } catch {
+      // a line that is not JSON (a warning) is skipped
+    }
+  }
+  await addOutputs($, outs)
 }
 
 async function addOutputs($: any, add: Output[]) {
@@ -2814,7 +2906,13 @@ async function loadPreview($: any, o: Output) {
     await update($, expA, (cur) => ({ ...cur, [path]: c }))
     p = { kind: 'markdown', text: expPreview(path, c, (await readText($, path + '/README.md'))?.slice(0, 20000)) }
   } else if (path) {
-    if (/\.png$/i.test(path)) p = { kind: 'image', path }
+    if (/\.png$/i.test(path)) {
+      // The bytes themselves when they fit (2 MiB decoded): a path does not
+      // reach the terminal across ssh, as on a warren workspace.
+      const st = await $.fs.stat(path).catch(() => undefined)
+      const bytes = st && st.size <= 2 * 1024 * 1024 ? await $.fs.read(path, { as: 'bytes' }).catch(() => undefined) : undefined
+      p = bytes?.base64 ? { kind: 'image', path, png: bytes.base64 } : { kind: 'image', path }
+    }
     else if (ARCHIVE.test(path)) {
       const r = await $.process.run(['sh', '-c', ARCHIVE_PEEK, 'sh', path], { timeoutMs: 8000 })
       p = r.exitCode === 0 || r.stdout ? { kind: 'code', text: r.stdout.slice(0, 20000), path, language: 'text' } : { kind: 'none', text: 'No such file: ' + path }
@@ -3964,6 +4062,9 @@ export function register(on: any, options: Record<string, unknown> = {}) {
     // the classic hook sees backfills there first, with live = false; the delay
     // lets it, since the two start events arrive in no promised order.
     $.clock.after(2_000, () => void backfillSession($, true))
+    // Images pasted before this module watched (lib/pastes.ts), after the
+    // outputs above are back so a listed paste is not written twice.
+    $.clock.after(3_000, () => void backfillPastes($))
 
     if (interactive) {
       // Shared probes: whichever session's timer fires first refreshes the store;
@@ -4772,6 +4873,8 @@ export function register(on: any, options: Record<string, unknown> = {}) {
     // command (/web, /reload-plugins) does not.
     if (e.origin?.kind === 'composer' && !String(e.text ?? '').startsWith('/')) void update($, uiA, (u) => ({ ...u, promptAt: Date.now() }))
     if (/^\/goal\b/.test(String(e.text ?? ''))) loadGoalSoon($, [1_000, 4_000])
+    // Pasted images, kept for In/Out › Inputs › Pastes.
+    if (e.attachments?.length) await capturePastes($, e).catch((err: unknown) => $.ui.log('paste: ' + String(err), { to: 'debug' }))
     // A Slack thread pasted into a prompt is what the work is about: keep it
     // reachable from the cockpit (Outputs › Slack, the Now tab).
     const pasted = slackOutputs(String(e.text ?? ''), Date.now())
