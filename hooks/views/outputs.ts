@@ -14,7 +14,7 @@ import { expStatus, type ExpCheck } from '../lib/exp'
 import { isOutbox, outboxLine, type OutboxOutput } from '../lib/outbox'
 import { C, col, empty, field, header, keys, prTone, row, section, tabRow, type Els, type Node } from './common'
 
-export type OutTab = 'all' | 'outbox' | 'pr' | 'artifact' | 'scratch' | 'ticket' | 'slack' | 'link' | 'bg' | 'exp'
+export type OutTab = 'all' | 'outbox' | 'pr' | 'artifact' | 'scratch' | 'ticket' | 'slack' | 'link' | 'bg' | 'exp' | 'paste'
 // Outputs: what the session made. Inputs: what it was handed, read or
 // mentioned (lib/record.ts isMade). The kind tabs filter either side.
 export type OutSide = 'out' | 'in'
@@ -23,7 +23,9 @@ export type OutScope = 'session' | 'repo' | 'today'
 export type Preview =
   | { kind: 'markdown'; text: string }
   | { kind: 'code'; text: string; language?: string; path: string }
-  | { kind: 'image'; path: string }
+  // png: the file's bytes, base64, when small enough to hand the terminal
+  // directly: a path does not reach a terminal across ssh (warren).
+  | { kind: 'image'; path: string; png?: string }
   | { kind: 'tail'; text: string; running: boolean }
   | { kind: 'none'; text: string }
 
@@ -79,6 +81,7 @@ const KIND: Record<OutputKind, string> = {
   file: '✎ edit   ',
   exp: '▣ archive',
   outbox: '↑ send   ',
+  paste: '▧ paste  ',
 }
 
 const TABS: { id: OutTab; label: string; hotkey: string }[] = [
@@ -92,6 +95,7 @@ const TABS: { id: OutTab; label: string; hotkey: string }[] = [
   { id: 'link', label: 'Links', hotkey: 'l' },
   { id: 'bg', label: 'Tasks', hotkey: 'b' },
   { id: 'exp', label: 'Archive', hotkey: 'e' },
+  { id: 'paste', label: 'Pastes', hotkey: 'v' },
 ]
 
 const SIDES: { id: OutSide; label: string; hint: string; hotkey: string }[] = [
@@ -117,6 +121,7 @@ const KIND_WORDS: Record<OutputKind, string> = {
   file: 'file files edit',
   exp: 'exp archive folder vendor ticket',
   outbox: 'outbox send pending blocked message 보낼 대기',
+  paste: 'paste pasted image screenshot clipboard 붙여넣기 이미지',
 }
 
 // The filter field: every word must appear somewhere in the item — its kind
@@ -297,7 +302,7 @@ export function renderOutputs(els: Els, v: OutputsView): Node {
       let body: Node | undefined
       if (p.kind === 'markdown') body = Markdown({ key: 'out-md', text: p.text })
       else if (p.kind === 'code') body = Code({ source: p.text, language: p.language, path: p.path, wrap: 'truncate-end' })
-      else if (p.kind === 'image' && Image) body = Image({ key: 'out-img', source: { file: p.path, format: 'png' }, columns: Math.min(100, v.width - 4), rows: 24, alt: p.path })
+      else if (p.kind === 'image' && Image) body = Image({ key: 'out-img', source: p.png ? { png: p.png } : { file: p.path, format: 'png' }, columns: Math.min(100, v.width - 4), rows: 24, alt: p.path })
       else if (p.kind === 'tail') body = col(els, [Text({ color: p.running ? C.warn : C.ok, children: [p.running ? '⏳ running · last 30 lines' : '✓ done · last 30 lines'] }), Code({ source: p.text, wrap: 'truncate-end' })])
       else if (p.kind === 'none') body = Text({ color: C.muted, children: [p.text] })
       if (body) detail.push(Box({ marginTop: 1, borderStyle: 'round', borderColor: C.faint, paddingX: 1, flexDirection: 'column', children: [body] }))

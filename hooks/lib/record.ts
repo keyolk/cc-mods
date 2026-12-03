@@ -8,7 +8,7 @@
 import { clip, words } from './text'
 import { jiraKeyPattern, org } from './org'
 
-export type OutputKind = 'pr' | 'artifact' | 'scratch' | 'ticket' | 'slack' | 'link' | 'bg' | 'commit' | 'file' | 'exp' | 'outbox'
+export type OutputKind = 'pr' | 'artifact' | 'scratch' | 'ticket' | 'slack' | 'link' | 'bg' | 'commit' | 'file' | 'exp' | 'outbox' | 'paste'
 
 export type Output = {
   id: string // stable dedupe key: kind + url/path
@@ -332,6 +332,8 @@ const MADE_DETAIL = new Set(['created', 'updated', 'replied', 'posted', 'in a br
 export function isMade(o: Pick<Output, 'kind' | 'detail'>): boolean {
   if (o.kind === 'slack' || o.kind === 'ticket' || o.kind === 'link') return !!o.detail && MADE_DETAIL.has(o.detail)
   if (o.kind === 'pr') return !!o.detail && o.detail !== 'mentioned'
+  // An image the person pasted was handed in, never made here.
+  if (o.kind === 'paste') return false
   return true
 }
 

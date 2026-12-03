@@ -13,7 +13,7 @@ const TEST_ORG = JSON.stringify({
   argocdDomains: { 'tools.acme.io': '', 'edge.acme.io': ' (edge)' },
 })
 
-function baseStubs(on: any, opts: { pane?: string; policyJson?: string; policyBox?: { json: string }; files?: Record<string, string>; written?: Record<string, string>; run?: (argv: string[]) => { code: number; out: string; err?: string } | undefined; runs?: string[][]; store?: Record<string, unknown>; route?: string | (() => string); fork?: string; windows?: string; reach?: () => boolean; submitted?: string[]; failSubmit?: { left: number }; submitResult?: (e: any) => unknown; peer?: (e: any) => unknown; writeBack?: boolean; toasts?: string[]; usage?: (argv: string[]) => { code: number; out: string; err?: string }; status?: string; goal?: unknown; attention?: (req: any) => unknown; mtime?: (path: string) => number | undefined; seen?: (e: any) => void } = {}) {
+function baseStubs(on: any, opts: { pane?: string; policyJson?: string; policyBox?: { json: string }; files?: Record<string, string>; written?: Record<string, string>; run?: (argv: string[]) => { code: number; out: string; err?: string } | undefined; runs?: string[][]; store?: Record<string, unknown>; route?: string | (() => string); fork?: string; windows?: string; reach?: () => boolean; submitted?: string[]; failSubmit?: { left: number }; submitResult?: (e: any) => unknown; peer?: (e: any) => unknown; writeBack?: boolean; toasts?: string[]; usage?: (argv: string[]) => { code: number; out: string; err?: string }; status?: string; goal?: unknown; attention?: (req: any) => unknown; mtime?: (path: string) => number | undefined; seen?: (e: any) => void; bytes?: Record<string, string> } = {}) {
   const runs = opts.runs ?? []
   on('session.start', () => ({ cwd: '/work' }))
   on('env.get', (_$: any, e: any) => ({ value: e.name === 'HOME' ? '/home/u' : e.name === 'TMUX_PANE' ? opts.pane : undefined }))
@@ -33,9 +33,15 @@ function baseStubs(on: any, opts: { pane?: string; policyJson?: string; policyBo
     return own ?? (path.endsWith('.config/cc-mods/org.json') ? TEST_ORG : undefined)
   }
   on('fs.exists', (_$: any, e: any) => ({ value: fileFor(e.path) !== undefined || (!!policyText() && e.path.endsWith('sid-1.json')) }))
-  on('fs.read', (_$: any, e: any) => ({ value: fileFor(e.path) ?? policyText() ?? '' }))
+  // bytes: binary files by path suffix, read as { base64 } (a pasted image).
+  const bytesFor = (path: string) => Object.entries(opts.bytes ?? {}).find(([k]) => path.endsWith(k))?.[1]
+  on('fs.read', (_$: any, e: any) => {
+    const b = bytesFor(e.path)
+    if (b !== undefined && (e.as ?? e.options?.as) === 'bytes') return { value: { base64: b } }
+    return { value: fileFor(e.path) ?? policyText() ?? '' }
+  })
   // A policy file's mtime follows its text, so a rewrite shows as a change.
-  on('fs.stat', (_$: any, e: any) => ({ value: e.path.endsWith('sid-1.json') ? { mtimeMs: (policyText() ?? '').length } : { mtimeMs: opts.mtime?.(e.path) ?? 1 } }))
+  on('fs.stat', (_$: any, e: any) => ({ value: e.path.endsWith('sid-1.json') ? { mtimeMs: (policyText() ?? '').length } : { mtimeMs: opts.mtime?.(e.path) ?? 1, ...(bytesFor(e.path) !== undefined ? { size: Math.floor((bytesFor(e.path)!.length * 3) / 4) } : {}) } }))
   on('fs.write', (_$: any, e: any) => {
     if (opts.written) opts.written[e.path] = String(e.data ?? e.text ?? e.content ?? '')
     // writeBack: a later read sees what the hook wrote (an inbox put back).
@@ -2134,6 +2140,34 @@ test('a Slack thread pasted into a prompt is an input, not an output: In/Out ›
   await ui.input({ key: 'palette-query', text: 'slack', kind: 'change' })
   await ui.press({ key: 'palette-slack:https://acme.slack.com/archives/C0123ABCD45/p1791964929501939' })
   expect(runs.some((a) => a.some((x) => x.endsWith('tmux-chrome-open')) && a.includes('https://acme.slack.com/archives/C0123ABCD45/p1791964929501939'))).toBe(true)
+  await ui.unmount()
+})
+
+test('images pasted before the mod watched come back from the transcript and list in In/Out › Inputs › Pastes; the preview hands the terminal the bytes', async ($, on) => {
+  const runs: string[][] = []
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  const file = '/home/u/.claude/state/cc-mods/pastes/sid-1/image-3.png'
+  // What bin/cc-pastes.py prints for one pasted JPEG, converted.
+  const line = JSON.stringify({ n: 3, path: file, prompt: '[Image #3] the band clips here', at: 1791964929000, bytes: 70, mediaType: 'image/jpeg' })
+  baseStubs(on, { runs, bytes: { '/pastes/sid-1/image-3.png': PNG }, run: (a) => (String(a[1] ?? '').endsWith('cc-pastes.py') ? { code: 0, out: line + '\n' } : undefined) })
+  const clock = mock.clock(on)
+  on('store.keys', () => ({ value: [] }))
+  on('session.messages', () => ({ value: [] }))
+  on('session.info', () => ({ value: { transcriptPath: '/home/u/.claude-cco/projects/-work/sid-1.jsonl' } }) as any)
+  await $.session.start({ surface: null, isInteractive: false, cwd: '/work' })
+  await clock.advance(3_500)
+  const call = runs.find((a) => String(a[1] ?? '').endsWith('cc-pastes.py'))
+  expect(call?.slice(2)).toEqual(['/home/u/.claude-cco/projects/-work/sid-1.jsonl', '/home/u/.claude/state/cc-mods/pastes/sid-1', '20'])
+  const ui = await $.ui.mount<'terminal', 'Pane'>({ ...COCKPIT, surface: 'terminal' } as any)
+  await ui.press({ key: 'cockpit-outputs' })
+  // A paste is something handed in: not under Outputs.
+  expect(await ui.find({ key: 'out-paste:' + file })).toBeUndefined()
+  await ui.press({ key: 'side-in' })
+  await ui.press({ key: 'tab-paste' })
+  expect(JSON.stringify(await ui.drawn())).toContain('[Image #3] · the band clips here')
+  await ui.press({ key: 'out-paste:' + file })
+  for (let i = 0; i < 50 && !JSON.stringify(await ui.drawn()).includes(PNG); i++) await clock.advance(10)
+  expect(JSON.stringify(await ui.drawn())).toContain(PNG)
   await ui.unmount()
 })
 
