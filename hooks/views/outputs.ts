@@ -15,9 +15,11 @@ import { isOutbox, outboxLine, type OutboxOutput } from '../lib/outbox'
 import { C, col, empty, field, header, keys, prTone, row, section, tabRow, type Els, type Node } from './common'
 
 export type OutTab = 'all' | 'outbox' | 'pr' | 'artifact' | 'scratch' | 'ticket' | 'slack' | 'link' | 'bg' | 'exp' | 'paste'
-// Outputs: what the session made. Inputs: what it was handed, read or
-// mentioned (lib/record.ts isMade). The kind tabs filter either side.
-export type OutSide = 'out' | 'in'
+// Which items a kind tab shows: what the session made (out), what it was
+// handed, read or mentioned (in, lib/record.ts isMade), or both (all). The
+// kind tabs come first and this filters inside them (2026-12-04: the person
+// looks for "the PRs", then narrows to made or read, not the other way round).
+export type OutSide = 'all' | 'out' | 'in'
 export type OutScope = 'session' | 'repo' | 'today'
 
 export type Preview =
@@ -99,14 +101,13 @@ const TABS: { id: OutTab; label: string; hotkey: string }[] = [
 ]
 
 const SIDES: { id: OutSide; label: string; hint: string; hotkey: string }[] = [
-  { id: 'out', label: 'Outputs', hint: 'made here', hotkey: 'm' },
-  { id: 'in', label: 'Inputs', hint: 'brought in, read, mentioned', hotkey: 'n' },
+  { id: 'all', label: 'in + out', hint: '', hotkey: 't' },
+  { id: 'out', label: 'out', hint: 'made here', hotkey: 'm' },
+  { id: 'in', label: 'in', hint: 'brought in, read, mentioned', hotkey: 'n' },
 ]
 
 const SCOPE_LABEL: Record<OutScope, string> = { session: 'this session', repo: 'this repo', today: 'all today' }
 
-// One side (made, or brought in), then one kind. All leaves out edits and
-// commits, which have their own places (the diff, git).
 // Words each kind is also found by, beyond its own name: `jira` finds
 // tickets, `doc` artifacts, `task` background tasks.
 const KIND_WORDS: Record<OutputKind, string> = {
@@ -135,8 +136,10 @@ export function matchOutput(o: Output & { window?: string }, query: string): boo
   return words.every((w) => hay.includes(w))
 }
 
-export function filterOutputs<T extends Output>(list: readonly T[], tab: OutTab, side: OutSide = 'out', query = ''): T[] {
-  const mine = list.filter((o) => isMade(o) === (side === 'out') && matchOutput(o, query))
+// One kind, then one side (made, brought in, or both). All leaves out edits
+// and commits, which have their own places (the diff, git).
+export function filterOutputs<T extends Output>(list: readonly T[], tab: OutTab, side: OutSide = 'all', query = ''): T[] {
+  const mine = list.filter((o) => (side === 'all' || isMade(o) === (side === 'out')) && matchOutput(o, query))
   // A file an answer named (IN_ANSWER) is a deliverable wherever it lives;
   // other edits outside the scratchpad stay out of All and Files.
   const named = (o: Output) => o.kind === 'file' && o.detail === IN_ANSWER
@@ -172,7 +175,7 @@ function status(els: Els, o: Output, pr: PrStatus | undefined, slack?: SlackThre
 
 export function renderOutputs(els: Els, v: OutputsView): Node {
   const { Text, Button, Select, Markdown, Code, Image, Box, Input } = els
-  const side = v.side ?? 'out'
+  const side = v.side ?? 'all'
   const q = v.query ?? ''
   const list = filterOutputs(v.outputs, v.tab, side, q)
   const all = filterOutputs(v.outputs, 'all', side, q)
@@ -192,8 +195,8 @@ export function renderOutputs(els: Els, v: OutputsView): Node {
     v.tab,
     (id) => v.onTab(id as OutTab),
   )
-  // Which side: outputs (made here) or inputs (brought in). Above the kind
-  // tabs, which then filter that side.
+  // Inside the kind tab: made here, brought in, or both. Counts are for the
+  // chosen kind, so the person sees how many of its items each choice keeps.
   const sides = Box({
     flexDirection: 'row',
     columnGap: 3,
@@ -205,8 +208,8 @@ export function renderOutputs(els: Els, v: OutputsView): Node {
         plain: true,
         onPress: () => v.onSide?.(sd.id),
         children: [
-          Text({ color: side === sd.id ? C.accent : C.muted, bold: side === sd.id, children: [(side === sd.id ? '● ' : '○ ') + sd.label + ' ' + filterOutputs(v.outputs, 'all', sd.id, q).length] }),
-          Text({ color: C.faint, children: ['  ' + sd.hint] }),
+          Text({ color: side === sd.id ? C.accent : C.muted, bold: side === sd.id, children: [(side === sd.id ? '● ' : '○ ') + sd.label + ' ' + filterOutputs(v.outputs, v.tab, sd.id, q).length] }),
+          ...(sd.hint ? [Text({ color: C.faint, children: ['  ' + sd.hint] })] : []),
         ],
       }),
     ),
@@ -232,8 +235,8 @@ export function renderOutputs(els: Els, v: OutputsView): Node {
       ]
     : []
   if (list.length === 0) {
-    if (q) return col(els, [...(top ? [top] : []), sides, tabs, ...filter, empty(els, 'Nothing matches "' + clip(q, 40) + '".', 'Every word must appear in the kind, title, URL, path or detail. ✕ clears it.')])
-    return col(els, [...(top ? [top] : []), sides, tabs, ...filter, empty(els, side === 'in' ? 'No inputs in ' + SCOPE_LABEL[v.scope] + ' yet.' : 'Nothing produced in ' + SCOPE_LABEL[v.scope] + ' yet.', side === 'in' ? 'Slack threads pasted or read, tickets and links mentioned collect here.' : 'PRs, artifacts, scratch files, Jira tickets, links and background tasks collect here.')])
+    if (q) return col(els, [...(top ? [top] : []), tabs, sides, ...filter, empty(els, 'Nothing matches "' + clip(q, 40) + '".', 'Every word must appear in the kind, title, URL, path or detail. ✕ clears it.')])
+    return col(els, [...(top ? [top] : []), tabs, sides, ...filter, empty(els, side === 'in' ? 'Nothing brought in in ' + SCOPE_LABEL[v.scope] + ' yet.' : side === 'out' ? 'Nothing produced in ' + SCOPE_LABEL[v.scope] + ' yet.' : 'Nothing here in ' + SCOPE_LABEL[v.scope] + ' yet.', side === 'in' ? 'Slack threads pasted or read, tickets and links mentioned collect here.' : side === 'out' ? 'PRs, artifacts, scratch files, Jira tickets, links and background tasks collect here.' : 'What the session made and what it was handed collect here; in / out narrows to one.')])
   }
 
   const titleWidth = Math.max(20, Math.min(70, v.width - 2 - 9 - 2 - 28 - 6))
@@ -311,8 +314,8 @@ export function renderOutputs(els: Els, v: OutputsView): Node {
 
   return col(els, [
     ...(top ? [top] : []),
-    sides,
     tabs,
+    sides,
     ...filter,
     Text({ children: [''] }),
     ...rows,
