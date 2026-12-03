@@ -99,7 +99,7 @@ export type HomeView = {
   onOpenUrl: (url: string) => void
   goal?: Goal | null // the session's /goal (lib/goal.ts)
   // A fork offer (Jev thinks the prompt is a separate task): asked here while
-  // the cockpit is open, so the band holds nothing that takes alt+c.
+  // the cockpit is open, so the band holds nothing that takes alt+tab.
   fork?: ForkOffer | null
   forkEffect?: string // what a press does now (lib/fork.ts forkEffect)
   onFork?: (yes: boolean) => void

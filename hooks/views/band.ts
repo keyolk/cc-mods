@@ -26,7 +26,7 @@ export type BandView = {
   fork?: ForkOffer
   forkEffect?: string // what a press does now (lib/fork.ts)
   // The cockpit is open and asks the fork question itself: draw it as text.
-  // Any Button here takes abovePrompt:focus (alt+c) ahead of the open pane.
+  // Any Button here takes abovePrompt:focus (alt+tab) ahead of the open pane.
   forkInCockpit?: boolean
   width: number
   onFix: (item: AuthItem) => void

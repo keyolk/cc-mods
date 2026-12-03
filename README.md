@@ -57,15 +57,15 @@ the cockpit open. All commands are `immediate` and open the cockpit at their
 tab (`/side` → Chat, `/watch` → Work); the same command again closes it, as
 does ctrl+x x.
 
-alt+` opens and closes the cockpit from anywhere, as `/cockpit` does. It is
-bound to a borrowed action (`diff:dismiss`) in Global, Pane and PaneField, and
-Ghostty must send it by physical key so a Korean input source does not turn it
-into ₩:
+alt+c (or alt+`) opens and closes the cockpit from anywhere, as `/cockpit`
+does. Both are bound to a borrowed action (`diff:dismiss`, `TOGGLE_ACTION`) in
+Global, Pane, PaneField and the AbovePrompt contexts. For alt+`, Ghostty must
+send it by physical key so a Korean input source does not turn it into ₩:
 
 ```json
-{ "context": "Global", "bindings": { "alt+`": "diff:dismiss" } },
-{ "context": "Pane", "bindings": { "alt+`": "diff:dismiss" } },
-{ "context": "PaneField", "bindings": { "alt+`": "diff:dismiss" } }
+{ "context": "Global", "bindings": { "alt+c": "diff:dismiss", "alt+`": "diff:dismiss" } },
+{ "context": "Pane", "bindings": { "alt+c": "diff:dismiss", "alt+`": "diff:dismiss" } },
+{ "context": "PaneField", "bindings": { "alt+c": "diff:dismiss", "alt+`": "diff:dismiss" } }
 ```
 
 ```
@@ -76,29 +76,30 @@ Every interactive session opens the cockpit at start, docked right of a
 fullscreen transcript, without taking the keyboard (`cockpitOnStart`, on by
 default; turn it off in `/plugin` → cc-mods → configure).
 
-One chord flips the keyboard between the prompt and the cockpit when it is
-bound both ways in `~/.claude/keybindings.json` (alt+tab here, alt+c kept as
-the same; Claude Code matches alt and meta as one modifier, and the terminal
+alt+tab flips the keyboard between the prompt and the cockpit when it is
+bound both ways in `~/.claude/keybindings.json` (Claude Code matches alt and meta as one modifier, and the terminal
 must send Option as Alt — Ghostty `macos-option-as-alt = true`). Tab is not
 touched by a Korean input source, so alt+tab needs no physical-key mapping.
 Claude Code warns that alt+tab "may not work" (a Windows/Linux window
 switcher); on macOS Option+Tab reaches it. From the prompt it borrows
 `agents:setGroup` (a Chat binding to another context's action never
-dispatches), which the cockpit's hidden Button carries:
+dispatches), which the cockpit's hidden Button carries. In the cockpit alt+tab
+is `abovePrompt:leave`; cc-mods also replays it through tmux to hand the
+keyboard back (`LEAVE_KEY`), so it must stay bound there:
 
 ```json
-{ "context": "Global", "bindings": { "alt+tab": "agents:setGroup", "alt+c": "agents:setGroup" } },
-{ "context": "Pane", "bindings": { "alt+tab": "agents:setGroup", "alt+c": "abovePrompt:leave", "alt+w": "agents:switchView" } },
-{ "context": "PaneField", "bindings": { "alt+tab": "agents:setGroup", "alt+w": "agents:switchView" } }
+{ "context": "Global", "bindings": { "alt+tab": "agents:setGroup" } },
+{ "context": "Pane", "bindings": { "alt+tab": "abovePrompt:leave", "alt+w": "agents:switchView" } },
+{ "context": "PaneField", "bindings": { "alt+tab": "abovePrompt:leave", "alt+w": "agents:switchView" } }
 ```
 
-Bind `abovePrompt:leave` in `AbovePrompt`, `AbovePromptInput`,
-`AbovePromptSelect` and `PaneField` too, so it works on any element.
+Bind alt+c to `diff:dismiss` in `AbovePrompt`, `AbovePromptInput` and
+`AbovePromptSelect` too, so it works on any element.
 
 Esc in a text field leaves the field, not the cockpit: by default it is
 `abovePrompt:leave` there, which hands the keyboard back to the prompt. Bound to
 `abovePrompt:previous`, the ring moves to the element before the field and the
-cockpit keeps the keys (alt+c still leaves). In the palette's query field the
+cockpit keeps the keys (alt+tab still leaves). In the palette's query field the
 same Esc closes the palette.
 
 ```json
@@ -112,7 +113,7 @@ they are the engine's `pane:grow` / `pane:shrink` (`ctrl+x ←/→` by default).
 Those are Pane-context actions and no plugin API sets a width, so from the
 prompt Global binds the chords to borrowed actions; the cockpit's hidden
 Buttons then take the keyboard into it, replay the chord there through tmux
-and hand the keyboard back with alt+c. A draft in the composer refuses that
+and hand the keyboard back with alt+tab. A draft in the composer refuses that
 focus, so with text in the prompt nothing happens (a toast says so). With the
 cockpit closed, alt+← opens it. The engine keeps a keyed width in
 `~/.claude.json` (`pluginPanes.dockColumns`) for later sessions, over the
@@ -144,7 +145,7 @@ A printable key no Button `hotkey` claims goes to the prompt, which then takes
 the keyboard, and no binding swallows a key (`null` unbinds, it does not
 claim). So the cockpit draws a hidden Button for every letter and digit first;
 its own hotkeys, drawn later, win their keys, and any other letter does
-nothing. Leaving the cockpit is alt+c (or a click);
+nothing. Leaving the cockpit is alt+tab (or a click; alt+c closes it);
 Esc is bound to `abovePrompt:previous` in `Pane` and `AbovePrompt` so it no
 longer drops to the prompt:
 
@@ -1028,7 +1029,7 @@ modified keys only.)
 ## Key help
 
 alt+/ (the `?` key with alt) in the cockpit lists every key it answers: the ones that work anywhere
-(alt+c, alt+s), the cockpit's own (tabs, moving, Esc, width, close), the open
+(alt+c, alt+tab, alt+s), the cockpit's own (tabs, moving, Esc, width, close), the open
 tab's letter keys as that tab draws them, the search keys and the slash
 commands. Esc, Enter or alt+/ again closes it. A bare `?` cannot open it: a
 Button hotkey takes only a-z and 0-9, and an action Button presses only on a
@@ -1068,7 +1069,7 @@ tab's engine/device/frame rate/DevTools, and cockpit commands. Typing filters
 Several words match each on its own, in any order (`side question`, `chat decisions`).
 It also lists places inside tabs — the side question field, each In/Out list
 (PRs, Jira, Slack, …) and Inputs, the Chat filters, the Policy target field —
-and a pick that goes somewhere puts the keyboard there: `alt+c alt+s side
+and a pick that goes somewhere puts the keyboard there: `alt+tab alt+s side
 question Enter` leaves you typing the side question.
 
 Routine Monitor events (checks pending/passing, pushes, comments) take no
