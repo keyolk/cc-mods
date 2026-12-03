@@ -55,6 +55,16 @@ export const ALT_ACTIONS: Record<string, string> = {
 // it picked the band.
 export const COCKPIT_ACTION = 'agents:setGroup'
 
+// alt+` opens and closes the cockpit from anywhere, as /cockpit does: typing
+// the command was slow (2026-12-03). Global, Pane and PaneField bind the
+// chord to this borrowed action, which no screen handles (a DiffDialog's own
+// Esc binding is untouched); the band's hidden Button carries it while the
+// cockpit is closed, the cockpit's catcher while it is open. Not a letter:
+// every alt+letter is already a cockpit hotkey relay (ALT_ACTIONS). Ghostty
+// sends it by physical key (`keybind = alt+backquote=esc:``), so a Korean
+// input source (₩ on that key) does not change it.
+export const TOGGLE_ACTION = 'diff:dismiss'
+
 // alt+← / alt+→ from the prompt: widen / narrow the cockpit (register.ts
 // resizeFromPrompt). Global binds them to these borrowed actions; inside the
 // cockpit Pane binds the same chords to the engine's pane:grow / pane:shrink.
@@ -78,7 +88,7 @@ export const WEB_KEYBOARD_ACTION = 'agents:switchView'
 // to the element before).
 export const ESCAPE_ACTION = 'tabs:next'
 
-export function catchAll(els: Els, onKey: (key: string) => void, onToggle: () => void, letters = true, onAlt?: (key: string) => void, onCockpit?: () => void, onHelp?: () => void, onResize?: (dir: 'grow' | 'shrink') => void, onWebKeyboard?: () => void, onEscape?: () => void): Node {
+export function catchAll(els: Els, onKey: (key: string) => void, onToggle: () => void, letters = true, onAlt?: (key: string) => void, onCockpit?: () => void, onHelp?: () => void, onResize?: (dir: 'grow' | 'shrink') => void, onWebKeyboard?: () => void, onEscape?: () => void, onToggleCockpit?: () => void): Node {
   const { Box, Button, Text } = els
   return Box({
     display: 'none',
@@ -94,6 +104,7 @@ export function catchAll(els: Els, onKey: (key: string) => void, onToggle: () =>
             Button({ key: 'hk-shrink', label: 'narrower', action: SHRINK_ACTION, plain: true, onPress: () => onResize('shrink'), children: [Text({ children: ['narrower'] })] }),
           ]
         : []),
+      ...(onToggleCockpit ? [Button({ key: 'hk-cockpit-toggle', label: 'cockpit', action: TOGGLE_ACTION, plain: true, onPress: onToggleCockpit, children: [Text({ children: ['cockpit'] })] })] : []),
       ...(onCockpit ? [Button({ key: 'hk-cockpit-focus', label: 'cockpit', action: COCKPIT_ACTION, plain: true, onPress: onCockpit, children: [Text({ children: ['cockpit'] })] })] : []),
       ...(onAlt ? Object.entries(ALT_ACTIONS).map(([k, action]) => Button({ key: 'alt-' + k, label: 'alt+' + k, action, plain: true, onPress: () => onAlt(k), children: [Text({ children: ['alt+' + k] })] })) : []),
     ],

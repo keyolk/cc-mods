@@ -57,6 +57,21 @@ the cockpit open. All commands are `immediate` and open the cockpit at their
 tab (`/side` → Chat, `/watch` → Work); the same command again closes it, as
 does ctrl+x x.
 
+alt+` opens and closes the cockpit from anywhere, as `/cockpit` does. It is
+bound to a borrowed action (`diff:dismiss`) in Global, Pane and PaneField, and
+Ghostty must send it by physical key so a Korean input source does not turn it
+into ₩:
+
+```json
+{ "context": "Global", "bindings": { "alt+`": "diff:dismiss" } },
+{ "context": "Pane", "bindings": { "alt+`": "diff:dismiss" } },
+{ "context": "PaneField", "bindings": { "alt+`": "diff:dismiss" } }
+```
+
+```
+keybind = alt+backquote=esc:`
+```
+
 Every interactive session opens the cockpit at start, docked right of a
 fullscreen transcript, without taking the keyboard (`cockpitOnStart`, on by
 default; turn it off in `/plugin` → cc-mods → configure).
@@ -890,6 +905,28 @@ it; a ■ stop button appears under it. Stop runs TaskStop for a Monitor (the
 same tool call the model would make; the cockpit's own TaskStop hook ends a
 held watch) and removes the row, or turns auto follow-up off for a thread.
 Two presses, so a stray click stops nothing.
+
+## Messages waiting to go out (outbox)
+
+A message for another person (Slack, a Jira comment, a GitHub comment) is
+sent only after the person reads and approves its exact text. That preview
+used to exist only in the transcript. Now the session stages it with the
+`outbox` tool (registered on start). The cockpit then lists it:
+
+- **Now › Needs you**: target, why it waits, the text (8 lines, the rest in
+  In/Out), `→ send as shown`, `✕ drop`, and an edit field. Send types
+  `보내: outbox <id> (<target>) — 보여 준 전문 그대로 보내.` into the prompt
+  as the person, and edit types `수정: outbox <id> (<target>) — <notes>`.
+  Nothing is sent from the cockpit itself: the session sends on its next turn.
+- **In/Out › To send** (`x`): every entry with its state (waiting, blocked,
+  sent) and full text. Under "all today", every session's entries show; one
+  from another session is answered in its own window.
+
+A send that a guard refused (session policy, `message_brevity_guard.py`)
+becomes a blocked entry with the refusal's first line, or updates the staged
+one for the same thread. The entry is marked sent when a matching send
+succeeds: same Slack channel and thread (same text first), same Jira issue,
+or `gh pr|issue comment|review <n>` on the same repo.
 
 ## Slack follow-up
 

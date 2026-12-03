@@ -25,6 +25,7 @@ import type { RcaState } from '../lib/rca'
 import { forkAge, type ForkOffer } from '../lib/fork'
 import { expNeedsYou, expStatus, type ExpCheck } from '../lib/exp'
 import type { McpLogin } from '../lib/mcpauth'
+import { outboxLine, waiting, type OutboxOutput } from '../lib/outbox'
 import { mcpLoginCard } from './auth'
 import { C, field, keys, prTone, rule, type Els, type Node } from './common'
 
@@ -119,9 +120,12 @@ export type HomeView = {
   // owes and whether its attachments match their sums; a press opens it in In/Out.
   exp?: Readonly<Record<string, ExpCheck>>
   onExp?: (o: Output) => void
+  // Messages waiting to go out (lib/outbox.ts): send or edit types the
+  // answer into the prompt for the person; drop removes the entry.
+  onOutbox?: (o: OutboxOutput, action: 'send' | 'edit' | 'drop', notes?: string) => void
 }
 
-const KIND_GLYPH: Record<OutputKind, string> = { pr: '⇄', artifact: '◰', scratch: '✎', ticket: '◇', slack: '#', link: '↗', bg: '⚙', commit: '●', file: '✎', exp: '▣' }
+const KIND_GLYPH: Record<OutputKind, string> = { pr: '⇄', artifact: '◰', scratch: '✎', ticket: '◇', slack: '#', link: '↗', bg: '⚙', commit: '●', file: '✎', exp: '▣', outbox: '↑' }
 
 const isRunning = (a: AgentNode) => a.status === 'running' || a.status === 'background'
 
@@ -200,7 +204,9 @@ function needsCard(els: Els, v: HomeView, w: number): Node | undefined {
   const nw = v.narwhal ?? []
   // Archive folders that still owe something or whose sums no longer hold.
   const expNeed = v.outputs.filter((o) => o.kind === 'exp' && o.path && expNeedsYou(v.exp?.[o.path]))
-  if (!authBad.length && !prNeed.length && !watch.length && !slackNew.length && !nw.length && !expNeed.length && !v.resume && !v.fork) return undefined
+  // Messages waiting for the person's ok, oldest first: what they are asked about.
+  const outbox = v.outputs.filter(waiting).sort((a, b) => a.at - b.at)
+  if (!authBad.length && !prNeed.length && !watch.length && !slackNew.length && !nw.length && !expNeed.length && !outbox.length && !v.resume && !v.fork) return undefined
   const rows: Node[] = [
     ...(v.fork && v.onFork
       ? [
@@ -233,6 +239,7 @@ function needsCard(els: Els, v: HomeView, w: number): Node | undefined {
           }),
         ]
       : []),
+    ...outbox.map((o) => outboxRow(els, o, w, v.now, v.onOutbox, v.onOpenUrl)),
     ...authBad.map((a) =>
       Button({
         key: 'home-auth-' + a.id,
@@ -301,6 +308,54 @@ function needsCard(els: Els, v: HomeView, w: number): Node | undefined {
   })
 }
 
+
+// One message waiting to go out: where, why it waits, its text (the person
+// approves what they read here), then send / edit / drop. Send and edit type
+// the answer into the prompt as the person, so the session sends or rewrites
+// it on its next turn; nothing goes out from here directly.
+const OUTBOX_LINES = 8
+function outboxRow(els: Els, o: OutboxOutput, w: number, now: number, on: HomeView['onOutbox'], open: (url: string) => void): Node {
+  const { Box, Button, Input, Text } = els
+  const k = 'ob-' + o.id
+  const tone = o.detail === 'blocked' ? C.bad : C.warn
+  const lines = o.send.text.split('\n')
+  const shown = lines.slice(0, OUTBOX_LINES).map((l) => Text({ children: ['   ' + clip(l, w - 6)] }))
+  return Box({
+    flexDirection: 'column',
+    marginTop: 1,
+    children: [
+      Box({
+        flexDirection: 'row',
+        columnGap: 2,
+        children: [
+          Box({
+            flexGrow: 1,
+            flexShrink: 1,
+            children: [Text({ color: tone, children: ['↑ '] }), Text({ bold: true, children: [clip(o.title, Math.max(16, w - 40))] }), Text({ color: tone, children: ['  ' + clip(outboxLine(o), Math.max(20, w - o.title.length - 20)) + ' · ' + ago(o.at, now)] })],
+          }),
+          ...(o.url ? [Button({ key: k + '-open', label: 'open', plain: true, onPress: () => open(o.url!), children: [Text({ color: C.accent, children: ['open'] })] })] : []),
+        ],
+      }),
+      ...(o.send.why ? [Text({ color: C.faint, children: ['   why: ' + clip(o.send.why, w - 10)] })] : []),
+      ...shown,
+      ...(lines.length > OUTBOX_LINES ? [Text({ color: C.faint, children: ['   … ' + (lines.length - OUTBOX_LINES) + ' more lines (In/Out › To send shows all)'] })] : []),
+      ...(on
+        ? [
+            Box({
+              flexDirection: 'row',
+              columnGap: 2,
+              children: [
+                Text({ children: ['  '] }),
+                Button({ key: k + '-send', label: 'send as shown', onPress: () => on(o, 'send'), children: [Text({ color: C.accent, bold: true, children: ['→ send as shown'] })] }),
+                Button({ key: k + '-drop', label: 'drop', plain: true, onPress: () => on(o, 'drop'), children: [Text({ color: C.muted, children: ['✕ drop'] })] }),
+              ],
+            }),
+            field(els, Input({ key: k + '-edit', label: 'edit', placeholder: 'what to change', value: '', submitLabel: 'edit', onSubmit: (text: string) => text.trim() && on(o, 'edit', text) })),
+          ]
+        : []),
+    ],
+  })
+}
 
 // One narwhal item: what a run started from this session needs. A question
 // carries its options as buttons (the recommended one starred) and a field

@@ -11,9 +11,10 @@ import type { SlackFollow, SlackThreadState } from '../lib/slack'
 import { IN_ANSWER, isMade, type Output, type OutputKind } from '../lib/record'
 import { ago, clip, pad } from '../lib/text'
 import { expStatus, type ExpCheck } from '../lib/exp'
+import { isOutbox, outboxLine, type OutboxOutput } from '../lib/outbox'
 import { C, col, empty, field, header, keys, prTone, row, section, tabRow, type Els, type Node } from './common'
 
-export type OutTab = 'all' | 'pr' | 'artifact' | 'scratch' | 'ticket' | 'slack' | 'link' | 'bg' | 'exp'
+export type OutTab = 'all' | 'outbox' | 'pr' | 'artifact' | 'scratch' | 'ticket' | 'slack' | 'link' | 'bg' | 'exp'
 // Outputs: what the session made. Inputs: what it was handed, read or
 // mentioned (lib/record.ts isMade). The kind tabs filter either side.
 export type OutSide = 'out' | 'in'
@@ -59,6 +60,9 @@ export type OutputsView = {
   onFollowUp?: (o: Output) => void
   onAutoFollow?: (o: Output, on: boolean) => void
   onKeep: (o: Output) => void
+  // Messages waiting to go out (lib/outbox.ts): type the send or the edit
+  // notes into the prompt for the person, or drop the entry.
+  onOutbox?: (o: OutboxOutput, action: 'send' | 'edit' | 'drop', notes?: string) => void
   onDelete: (o: Output) => void
 }
 
@@ -74,10 +78,12 @@ const KIND: Record<OutputKind, string> = {
   commit: '● commit ',
   file: '✎ edit   ',
   exp: '▣ archive',
+  outbox: '↑ send   ',
 }
 
 const TABS: { id: OutTab; label: string; hotkey: string }[] = [
   { id: 'all', label: 'All', hotkey: 'a' },
+  { id: 'outbox', label: 'To send', hotkey: 'x' },
   { id: 'pr', label: 'PR', hotkey: 'p' },
   { id: 'artifact', label: 'Docs', hotkey: 'd' },
   { id: 'scratch', label: 'Files', hotkey: 'f' },
@@ -110,6 +116,7 @@ const KIND_WORDS: Record<OutputKind, string> = {
   commit: 'commit',
   file: 'file files edit',
   exp: 'exp archive folder vendor ticket',
+  outbox: 'outbox send pending blocked message 보낼 대기',
 }
 
 // The filter field: every word must appear somewhere in the item — its kind
@@ -143,6 +150,7 @@ const STATUS_CELLS = 28
 function status(els: Els, o: Output, pr: PrStatus | undefined, slack?: SlackThreadState, note?: string, exp?: ExpCheck): Node {
   const { Text } = els
   const cell = (t: string) => pad(clip(t, STATUS_CELLS), STATUS_CELLS)
+  if (isOutbox(o)) return Text({ color: o.detail === 'sent' ? C.muted : o.detail === 'blocked' ? C.bad : C.warn, children: [cell(o.detail === 'sent' ? 'sent' : o.detail === 'blocked' ? 'blocked' : 'waiting for your ok')] })
   if (o.kind === 'exp' && exp) return Text({ color: exp.sums?.failed.length || exp.sums?.unlisted.length ? C.bad : exp.open.length ? C.warn : C.muted, children: [cell(expStatus(exp) || o.detail || '')] })
   if (o.kind === 'pr' && !pr && note) return Text({ color: C.warn, children: [cell(note)] })
   if (slack) return Text({ color: slack.unseen ? C.warn : C.muted, children: [cell(slack.unseen ? slack.unseen + ' new · ' + (slack.lastFrom ?? '') : slack.replies + ' replies')] })
@@ -264,11 +272,22 @@ export function renderOutputs(els: Els, v: OutputsView): Node {
               }),
             ]
           : []),
+        ...(isOutbox(sel) && sel.detail !== 'sent' && v.onOutbox
+          ? [Button({ key: 'out-ob-send', label: 'send', onPress: () => v.onOutbox!(sel, 'send'), variant: 'primary' }), Button({ key: 'out-ob-drop', label: 'drop', onPress: () => v.onOutbox!(sel, 'drop') })]
+          : []),
         ...(sel.kind === 'scratch'
           ? [Button({ key: 'out-keep', label: 'keep', hotkey: 'k', onPress: () => v.onKeep(sel) }), Button({ key: 'out-del', label: 'delete', onPress: () => v.onDelete(sel) })]
           : []),
       ], 2),
     )
+    // A message waiting to go out: its full text, and a field for edit notes.
+    if (isOutbox(sel)) {
+      detail.push(Text({ color: sel.detail === 'blocked' ? C.bad : C.muted, children: [clip(outboxLine(sel), v.width - 2)] }))
+      if (sel.send.why) detail.push(Text({ color: C.faint, children: ['why: ' + clip(sel.send.why, v.width - 8)] }))
+      detail.push(Box({ marginTop: 1, borderStyle: 'round', borderColor: C.faint, paddingX: 1, flexDirection: 'column', children: [Markdown({ key: 'out-ob-text', text: sel.send.text })] }))
+      if (sel.detail !== 'sent' && v.onOutbox)
+        detail.push(field(els, Input({ key: 'out-ob-edit', label: 'edit', placeholder: 'what to change (Enter types it into the prompt)', value: '', submitLabel: 'edit', onSubmit: (text) => text.trim() && v.onOutbox!(sel, 'edit', text) })))
+    }
     // An infra PR: its projects' plans and windows, or the apps it changes.
     const pr = sel.kind === 'pr' ? v.prs[sel.title] : undefined
     const iac = pr ? [prLine(pr), ...prIacDetail(pr)] : []

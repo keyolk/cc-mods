@@ -29,7 +29,7 @@ import { LINK_RENEW_MS, SIDE_EMPTY, activeEngine, linkArgv, linkOf, parseConsole
 import { paneOpens, secondPaneDeny } from './lib/webpane'
 import { renderHelp } from './views/help'
 import { helpSections } from './lib/help'
-import { COCKPIT_ACTION, GROW_ACTION, PALETTE_ACTION, catchAll, paletteNextKey, renderPalette } from './views/palette'
+import { COCKPIT_ACTION, GROW_ACTION, PALETTE_ACTION, TOGGLE_ACTION, catchAll, paletteNextKey, renderPalette } from './views/palette'
 import { PALETTE_CLOSED, filterPalette, paletteItems, type PaletteItem, type PaletteState } from './lib/palette'
 import { cacheGate, decide, resolveModel, routeLabel, type RouteLast, routeSettings, type RouteAnswer, type RouteDecision, type RouteSettings } from './lib/route'
 import { parseCcoQuota, parseJev, parseQuota, parseUsage, type JevUsage, type Quota, type Usage } from './lib/usage'
@@ -86,6 +86,7 @@ import { section } from './views/common'
 import { PROCEED_MAX, PROCEED_POLICY, PROCEED_REPLY, closingAsk } from './lib/proceed'
 import { noteText, sentDigests, userTexts, type NoteBlock } from './lib/notes'
 import { ASKS_DIR, askedProperly, endsAsking } from './lib/headsup'
+import { OUTBOX_TOOL, blockedEntry, editPrompt, isOutbox, outboxOutput, parseStage, sendPrompt, sentBy, type OutboxOutput } from './lib/outbox'
 import { SELF_CHECK_PROMPT, STATUS_DIR, STATUS_TOOL, parseStatus, selfCheckDue, stampTurn, workerOf } from './lib/status'
 import { coordCommand, coordGodEnded, coordIdle, coordParts, coordRecheck, coordReviewRefresh, coordStart, coordTool, inboxLocked, isCoordTool } from './coord'
 
@@ -2559,6 +2560,18 @@ async function cockpitChord($: any) {
   await focusCockpit($)
 }
 
+// alt+` (TOGGLE_ACTION): what /cockpit does, from a key. Shown, it closes;
+// otherwise it opens with the keyboard, back on the element it was on.
+async function toggleCockpitKey($: any) {
+  const panes = (await $.ui.panes()) as { id: string; isShown?: boolean }[]
+  if (panes.some((p) => p.id === COCKPIT && p.isShown)) {
+    await $.ui.close({ id: COCKPIT })
+    return
+  }
+  await backfillSession($, true)
+  await focusCockpit($)
+}
+
 async function focusCockpit($: any) {
   webFocusPending = false
   await setWebKeyboard($, 'controls')
@@ -3830,6 +3843,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
     pane = await $.env.get('TMUX_PANE')
     sid = await $.session.id()
     void statusWorker($)
+    void registerOutbox($)
     // The office reads this instead of capturing the pane (session.compact
     // below); a pane where it is unset runs an older cc-mods.
     if (pane) void publish($, undefined, null, { '@cc_pane_compacting': '0' }).catch(() => {})
@@ -4033,6 +4047,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
     // /clear and friends reset $.state and change the session id.
     sid = await $.session.id()
     void statusWorker($)
+    void registerOutbox($)
     if (typeof e.transcript_path === 'string') transcript = e.transcript_path
     const saved = dropUnsourcedTickets(((await $.store.get(K.outputs(sid))) ?? []) as Output[])
     if (saved.length) await update($, outputsA, (cur) => (cur.length ? cur : saved))
@@ -4462,6 +4477,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
     const denied = typeof result?.deny === 'string' ? result.deny : ''
     const blocked = /BLOCKED by session policy/.test(denied) ? hintsFromBlock(denied) : []
     await noteBlock($, denied, clip(command.replace(/\s+/g, ' '), 200))
+    await outboxAfter($, 'Bash', { command }, result)
     const add = [...hintsFromCommand(command, repoFromGh), ...blocked]
     if (add.length) await update($, hintsA, (hs) => [...hs, ...add].slice(-200))
     if (blocked.length && interactive) $.ui.toast('Blocked by session policy: the Policy tab (5) grants ' + blocked[0]!.scope + ' with one press')
@@ -4500,6 +4516,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
     const held = SLACK_SENDS.test(String(e.tool ?? '')) ? heldDeny(redeeming, String(e.channel_id ?? '')) : undefined
     if (held) return { deny: held }
     const result = await redeemGrant($, e, await approveGuard($, e, await next(e), () => next(e)), () => next(e))
+    await outboxAfter($, String(e.tool ?? ''), (e.input ?? e) as Record<string, unknown>, result)
     void addOutputs($, [...toolOutputs(e.tool, e, result, Date.now()), ...(result?.deny ? [] : expFromTool(e.tool, e, Date.now()))].map((o) => ({ ...o, turnId: currentTurn, agentId: e.agentId })))
     // A Slack send to a target outside the allow list is a candidate for it
     // (the guard asked or denied); the review channel never needs one.
@@ -4894,6 +4911,8 @@ export function register(on: any, options: Record<string, unknown> = {}) {
   // does), not under `input`.
   // The worker status tool (lib/status.ts), registered by statusWorker.
   on('tool.call', { tool: /^mcp__cc-mods__status$/ }, async ($: any, e: any) => statusCall($, e))
+  // Messages staged for the person's ok (lib/outbox.ts), registered by registerOutbox.
+  on('tool.call', { tool: /^mcp__cc-mods__outbox$/ }, async ($: any, e: any) => outboxCall($, e))
 
   on('tool.call', { tool: /coord_(roster|route|spawn|send|answer|close|review)$/ }, async ($: any, e: any, next: any) => (isCoordTool(e.tool) ? coordTool($, e.tool, e) : next(e)))
 
@@ -5282,6 +5301,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
     const opener = E0.Box({
       display: 'none',
       children: [
+        E0.Button({ key: 'hk-cockpit-toggle', label: 'cockpit', action: TOGGLE_ACTION, plain: true, onPress: () => void toggleCockpitKey($), children: [E0.Text({ children: ['cockpit'] })] }),
         E0.Button({ key: 'hk-cockpit-open', label: 'cockpit', action: COCKPIT_ACTION, plain: true, onPress: () => void cockpitChord($), children: [E0.Text({ children: ['cockpit'] })] }),
         E0.Button({ key: 'hk-cockpit-grow', label: 'cockpit', action: GROW_ACTION, plain: true, onPress: () => void resizeFromPrompt($, 'grow'), children: [E0.Text({ children: ['cockpit'] })] }),
         E0.Button({ key: 'hk-palette-open', label: 'search', action: PALETTE_ACTION, plain: true, onPress: () => void togglePaletteOpen($), children: [E0.Text({ children: ['search'] })] }),
@@ -5416,6 +5436,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
       onPr: (pr, action) => void (action === 'open' ? openUrl($, pr.url) : followUpPr($, pr)),
       onOpenUrl: (url) => void openUrl($, url),
       exp: (await read($, expA)) as Record<string, ExpCheck>,
+      onOutbox: (o, action, notes) => void outboxAction($, o, action, notes),
       onExp: (o) => void loadPreview($, o).then(() => setUi({ view: 'outputs', outTab: 'exp', outSide: 'out', outSel: o.id })),
       webOn: ((await read($, webA)) as WebState).running,
       webLink: embedOn ? undefined : await webLinkBadge($),
@@ -5464,8 +5485,8 @@ export function register(on: any, options: Record<string, unknown> = {}) {
     const toggleWebKeys = () => void toggleWebKeyboard($)
     const onEscape = () => void cockpitEscape($)
     hv.catcher = pal.open
-      ? catchAll(E, () => {}, togglePalette, false, altPress, () => void cockpitChord($), undefined, undefined, toggleWebKeys, onEscape)
-      : catchAll(E, (k) => (k === 'k' ? togglePalette() : undefined), togglePalette, true, altPress, () => void cockpitChord($), toggleHelp, (dir) => void resizeFromPrompt($, dir), toggleWebKeys, onEscape)
+      ? catchAll(E, () => {}, togglePalette, false, altPress, () => void cockpitChord($), undefined, undefined, toggleWebKeys, onEscape, () => void toggleCockpitKey($))
+      : catchAll(E, (k) => (k === 'k' ? togglePalette() : undefined), togglePalette, true, altPress, () => void cockpitChord($), toggleHelp, (dir) => void resizeFromPrompt($, dir), toggleWebKeys, onEscape, () => void toggleCockpitKey($))
     if (helpOpen) {
       const tabLabel = TABS.find((t) => t.id === id)?.label ?? id
       hv.help = renderHelp(E, { sections: helpSections(tabLabel, hotkeyLabels), width, onClose: toggleHelp })
@@ -5627,6 +5648,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
           void setSlackFollow($, key, enabled ? { auto: true, lastRun: st?.newest } : { auto: false })
           $.ui.toast(enabled ? 'auto follow-up on: new replies start sb:slack-followup' : 'auto follow-up off')
         },
+        onOutbox: (o, action, notes) => void outboxAction($, o, action, notes),
         onKeep: async (o) => {
           if (!o.path) return
           const dest = home + '/.claude/kept/' + sid + '/' + o.path.split('/').pop()
@@ -5983,6 +6005,69 @@ async function approveGuard($: any, e: any, result: any, retry: () => Promise<an
   }
   $.ui.toast(u.label + ' (' + u.minutes + 'm)')
   return retry()
+}
+
+// ---- outbox: messages waiting for the person's ok (lib/outbox.ts) ----------
+
+let outboxTool = false
+async function registerOutbox($: any) {
+  if (outboxTool || !interactive) return
+  try {
+    await $.tool.register({ ...OUTBOX_TOOL, isDeferred: false })
+    outboxTool = true
+  } catch (err) {
+    $.ui.log('outbox: could not register the tool: ' + String(err))
+  }
+}
+
+async function setOutputs($: any, f: (xs: Output[]) => Output[]) {
+  await update($, outputsA, (xs: Output[]) => f(xs))
+  await $.store.set(K.outputs(sid), await read($, outputsA))
+}
+
+async function outboxCall($: any, e: any): Promise<{ result: string } | { deny: string }> {
+  const now = Date.now()
+  const st = parseStage(e, now)
+  if (typeof st === 'string') return { deny: 'outbox: ' + st }
+  const have = ((await read($, outputsA)) as Output[]).find((o) => o.id === 'outbox:' + st.id)
+  const entry = outboxOutput(st.id, st.title, st.send, 'pending', have?.at ?? now)
+  // A restage replaces the text whole (mergeOutputs would keep the old reason).
+  await setOutputs($, (xs) => [entry, ...xs.filter((o) => o.id !== entry.id)])
+  return { result: 'staged as outbox ' + st.id + ': the person sees it in the cockpit (Now › Needs you, In/Out › To send) with a send button. Also show the full text in your reply. Send it only after they approve it ("보내: outbox ' + st.id + '" or their own words), exactly as staged.' }
+}
+
+// After a Slack send, Jira comment or gh call: a refused one is kept with its
+// reason; a successful one marks the entry it sent.
+const OUTBOX_TOOLS = /slack_(send_message|send_message_draft|schedule_message)$|(addCommentToJiraIssue|addOrEditJiraIssueComment)$/
+async function outboxAfter($: any, tool: string, input: Record<string, unknown>, result: any) {
+  const gh = tool === 'Bash' && typeof input.command === 'string' && /\bgh\s/.test(input.command)
+  if (!gh && !OUTBOX_TOOLS.test(tool)) return
+  const items = ((await read($, outputsA)) as Output[]).filter(isOutbox) as OutboxOutput[]
+  if (typeof result?.deny === 'string') {
+    const b = gh ? undefined : blockedEntry(items, tool, input, result.deny, Date.now())
+    if (b) await setOutputs($, (xs) => [b, ...xs.filter((o) => o.id !== b.id)])
+    return
+  }
+  if (result?.isError || result?.result?.isError) return
+  const ids = sentBy(items, tool, input, repoFromGh)
+  if (ids.length) await setOutputs($, (xs) => xs.map((o) => (ids.includes(o.id) ? { ...o, detail: 'sent' } : o)))
+}
+
+// A press in Now or In/Out. Send and edit type the answer into the prompt as
+// the person: the session acts on it in its next turn, never this mod. Another
+// session's entry (In/Out › all today) is answered in its own window.
+async function outboxAction($: any, o: OutboxOutput & { session?: string; window?: string }, action: 'send' | 'edit' | 'drop', notes?: string) {
+  if (o.session && o.session !== sid) {
+    $.ui.toast('another session\'s message: answer it in its window' + (o.window ? ' (' + o.window + ')' : ''))
+    return
+  }
+  if (action === 'drop') {
+    await setOutputs($, (xs) => xs.filter((x) => x.id !== o.id))
+    $.ui.toast('dropped: ' + clip(o.title, 40))
+    return
+  }
+  const text = action === 'send' ? sendPrompt(o) : editPrompt(o, notes ?? '')
+  await $.prompt.submit({ text, asUser: true }).catch(() => $.ui.toast('could not type into the prompt'))
 }
 
 // A Slack send the session policy refused, retried once when the person's
