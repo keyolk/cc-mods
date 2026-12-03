@@ -2560,12 +2560,26 @@ async function cockpitChord($: any) {
   await focusCockpit($)
 }
 
+// Closes the cockpit and records it closed. A close the plugin asks for does
+// not reliably raise the ui.close hook that records open=false (measured
+// 2026-12-04: after alt+c closed it, uiA.open stayed true), and while open is
+// true the band draws none of its hidden opener Buttons, so no key could open
+// the cockpit again.
+async function closeCockpit($: any) {
+  const result = await $.ui.close({ id: COCKPIT })
+  if (result?.deny) return result
+  webFocusPending = false
+  await setWebKeyboard($, 'controls')
+  await update($, uiA, (u) => ({ ...u, open: false }))
+  return result
+}
+
 // alt+c / alt+` (TOGGLE_ACTION): what /cockpit does, from a key. Shown, it closes;
 // otherwise it opens with the keyboard, back on the element it was on.
 async function toggleCockpitKey($: any) {
   const panes = (await $.ui.panes()) as { id: string; isShown?: boolean }[]
   if (panes.some((p) => p.id === COCKPIT && p.isShown)) {
-    await $.ui.close({ id: COCKPIT })
+    await closeCockpit($)
     return
   }
   await backfillSession($, true)
@@ -2672,7 +2686,7 @@ async function openCockpit($: any, asked: string, columns: number, isFullscreen:
   const open = shown || slashHid
   const ui = (await read($, uiA)) as any
   if (open && toggle && (toggle === 'any' || tabOf(ui.view ?? 'home') === view)) {
-    if (shown) await $.ui.close({ id: COCKPIT })
+    if (shown) await closeCockpit($)
     else await update($, uiA, (u) => ({ ...u, open: false }))
     return {}
   }
@@ -3480,7 +3494,7 @@ async function runPaletteItem($: any, item: PaletteItem) {
     if (a === 'share') return shareSession($)
     if (a === 'rca-end') return endRca($, 'ended by you')
     if (a === 'fold') return update($, uiA, (u) => ({ ...u, focus: !u.focus }))
-    if (a === 'close') return $.ui.close({ id: COCKPIT })
+    if (a === 'close') return closeCockpit($)
   }
 }
 

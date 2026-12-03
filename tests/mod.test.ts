@@ -3530,6 +3530,14 @@ test('alt+c opens the closed cockpit from the band and closes the shown one from
   expect(closed.at(-1)).toMatchObject({ id: 'cc-cockpit' })
   expect(opened).toHaveLength(n)
   await cockpit.unmount()
+  // Closed by alt+c, the band draws its opener again, so alt+c reopens it
+  // (2026-12-04: the close left uiA.open true and the band drew none).
+  shown = false
+  const again = await $.ui.mount({ plugin: 'cc-mods', component: 'AbovePrompt', surface: 'terminal', viewport: { columns: 200, rows: 40 }, props: { bodyColumns: 196 } } as any)
+  expect(await again.find({ key: 'hk-cockpit-toggle' })).toBeTruthy()
+  await again.press({ key: 'hk-cockpit-toggle' })
+  expect(opened).toHaveLength(n + 1)
+  await again.unmount()
 })
 
 test('alt+←/→ from the prompt: the cockpit takes the keyboard, the chord is replayed into it through tmux, alt+tab hands it back; from a field only after the ring moves to the tab button; a refused focus replays nothing', async ($, on) => {
