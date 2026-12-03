@@ -29,7 +29,7 @@ import { LINK_RENEW_MS, SIDE_EMPTY, activeEngine, linkArgv, linkOf, parseConsole
 import { paneOpens, secondPaneDeny } from './lib/webpane'
 import { renderHelp } from './views/help'
 import { helpSections } from './lib/help'
-import { COCKPIT_ACTION, GROW_ACTION, PALETTE_ACTION, TOGGLE_ACTION, catchAll, paletteNextKey, renderPalette } from './views/palette'
+import { COCKPIT_ACTION, GROW_ACTION, LEAVE_KEY, PALETTE_ACTION, TOGGLE_ACTION, catchAll, paletteNextKey, renderPalette } from './views/palette'
 import { PALETTE_CLOSED, filterPalette, paletteItems, type PaletteItem, type PaletteState } from './lib/palette'
 import { cacheGate, decide, resolveModel, routeLabel, type RouteLast, routeSettings, type RouteAnswer, type RouteDecision, type RouteSettings } from './lib/route'
 import { parseCcoQuota, parseJev, parseQuota, parseUsage, type JevUsage, type Quota, type Usage } from './lib/usage'
@@ -2547,20 +2547,20 @@ async function noteStep($: any, turnId: string, r: any) {
 // The Web tab's URL picker is open (mirrors uiA.webPick without a state read).
 let pickerOpen = false
 
-// alt+c from the prompt: the cockpit takes the keyboard, opened first if it is
-// not, back on the element the ring was on.
+// alt+tab from the prompt: the cockpit takes the keyboard, opened first if it
+// is not, back on the element the ring was on.
 async function cockpitChord($: any) {
   const panes = (await $.ui.panes()) as { id: string; isFocused?: boolean }[]
   if (panes.some((p) => p.id === COCKPIT && p.isFocused)) {
     webFocusPending = false
     await setWebKeyboard($, 'controls')
-    if (isPaneId(pane)) await tmux($, [['send-keys', '-t', pane, 'M-c']])
+    if (isPaneId(pane)) await tmux($, [['send-keys', '-t', pane, LEAVE_KEY]])
     return
   }
   await focusCockpit($)
 }
 
-// alt+` (TOGGLE_ACTION): what /cockpit does, from a key. Shown, it closes;
+// alt+c / alt+` (TOGGLE_ACTION): what /cockpit does, from a key. Shown, it closes;
 // otherwise it opens with the keyboard, back on the element it was on.
 async function toggleCockpitKey($: any) {
   const panes = (await $.ui.panes()) as { id: string; isShown?: boolean }[]
@@ -2586,7 +2586,7 @@ async function focusCockpit($: any) {
 // plugin API sets a width, and a width the person keyed wins over one a
 // plugin asks for. So the cockpit takes the keyboard, the same chord is
 // replayed into it through tmux (Pane binds it to pane:grow / pane:shrink),
-// and alt+c (abovePrompt:leave in Pane) hands the keyboard back. A draft in
+// and alt+tab (LEAVE_KEY: abovePrompt:leave in Pane) hands the keyboard back. A draft in
 // the composer refuses the focus: then the chord would come back here, so
 // nothing is replayed. Closed, alt+← opens the cockpit without the keyboard.
 let resizing = false
@@ -2621,7 +2621,7 @@ async function resizeFromPrompt($: any, dir: 'grow' | 'shrink') {
       $.ui.toast('cockpit width: the prompt has text; alt+tab into the cockpit, then alt+←/→')
       return
     }
-    await tmux($, [['send-keys', '-t', pane!, dir === 'grow' ? 'M-Left' : 'M-Right'], ['send-keys', '-t', pane!, 'M-c']])
+    await tmux($, [['send-keys', '-t', pane!, dir === 'grow' ? 'M-Left' : 'M-Right'], ['send-keys', '-t', pane!, LEAVE_KEY]])
   } finally {
     // The replayed chords arrive after this returns: hold off a re-entry.
     $.clock.after(400, () => {
@@ -2683,7 +2683,7 @@ async function openCockpit($: any, asked: string, columns: number, isFullscreen:
     return {}
   }
   if (isFullscreen && columns < 100) return { text: 'Terminal too narrow: open at 100 columns or more.' }
-  // No closeOnEscape: the key that hands the keyboard back (Esc, or alt+c bound to
+  // No closeOnEscape: the key that hands the keyboard back (Esc, or alt+tab bound to
   // abovePrompt:leave) then only leaves, so one chord flips prompt <-> cockpit
   // and the cockpit stays open. /cockpit and ctrl+x x close it.
   const r = await openCockpitPane($, { focus: true }, columns)
@@ -3989,7 +3989,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
       void refreshNeighbors($)
       void loadSources($)
       $.clock.after(2_500, () => void backfillHints($))
-      // Open by default, without the keyboard: the prompt keeps it, alt+c
+      // Open by default, without the keyboard: the prompt keeps it, alt+tab
       // moves in. An open unasked waits for room (the engine seats it from
       // about 110-144 columns), so a narrow terminal just does not show it.
       // A resumed session that already holds the pane keeps it as it was.
@@ -5291,10 +5291,10 @@ export function register(on: any, options: Record<string, unknown> = {}) {
     const ui = (await read($, uiA)) as any
     // While the cockpit is open the band shows only a fork offer, as text: the
     // cockpit's Now tab asks it. Anything else here duplicates the cockpit, and
-    // a band with a Button takes abovePrompt:focus (ctrl+x tab, alt+c) ahead of
+    // a band with a Button takes abovePrompt:focus (ctrl+x tab, alt+tab) ahead of
     // any open pane, so the chord went to the band instead of the cockpit.
-    // alt+c from the prompt (COCKPIT_ACTION): the open cockpit's catcher takes
-    // it; with the cockpit closed this hidden one does, and opens it.
+    // alt+tab (COCKPIT_ACTION) and alt+c (TOGGLE_ACTION) from the prompt: the
+    // open cockpit's catcher takes them; closed, these hidden ones do and open it.
     if (ui.open && !fork) return next(e)
     const E0 = els($.ui.resolve(e))
     // alt+s from the prompt with the cockpit closed: open it at the palette.

@@ -47,7 +47,7 @@ export const ALT_ACTIONS: Record<string, string> = {
   z: 'historySearch:cycleScope',
 }
 
-// alt+c from the prompt: Global binds it to this borrowed action (a Chat
+// alt+tab from the prompt: Global binds it to this borrowed action (a Chat
 // binding to another context's action never dispatches: measured), Pane and
 // the band rebind it to abovePrompt:leave, and a Button carrying it — the cockpit's while it is
 // open, the band's while it is not — focuses the cockpit, opening it first.
@@ -55,14 +55,21 @@ export const ALT_ACTIONS: Record<string, string> = {
 // it picked the band.
 export const COCKPIT_ACTION = 'agents:setGroup'
 
-// alt+` opens and closes the cockpit from anywhere, as /cockpit does: typing
-// the command was slow (2026-12-03). Global, Pane and PaneField bind the
-// chord to this borrowed action, which no screen handles (a DiffDialog's own
-// Esc binding is untouched); the band's hidden Button carries it while the
-// cockpit is closed, the cockpit's catcher while it is open. Not a letter:
-// every alt+letter is already a cockpit hotkey relay (ALT_ACTIONS). Ghostty
-// sends it by physical key (`keybind = alt+backquote=esc:``), so a Korean
-// input source (₩ on that key) does not change it.
+// The chord cc-mods replays through tmux to hand the keyboard back to the
+// prompt (alt+tab: abovePrompt:leave in Pane and PaneField). It was alt+c
+// until alt+c became the open/close toggle: replayed, alt+c would now close
+// the cockpit instead of leaving it.
+export const LEAVE_KEY = 'M-Tab'
+
+// alt+c (and alt+`) open and close the cockpit from anywhere, as /cockpit
+// does: typing the command was slow (2026-12-03). Global, Pane, PaneField and
+// the AbovePrompt contexts bind the chords to this borrowed action, which no
+// screen handles (a DiffDialog's own Esc binding is untouched); the band's
+// hidden Button carries it while the cockpit is closed, the cockpit's catcher
+// while it is open. alt+c is free in Pane: ALT_ACTIONS relays every alt+letter
+// but c. Ghostty sends alt+` by physical key (`keybind =
+// alt+backquote=esc:``), so a Korean input source (₩ on that key) does not
+// change it.
 export const TOGGLE_ACTION = 'diff:dismiss'
 
 // alt+← / alt+→ from the prompt: widen / narrow the cockpit (register.ts

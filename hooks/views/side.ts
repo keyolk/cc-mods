@@ -43,7 +43,7 @@ export function renderSide(els: Els, v: SideView): Node {
     value: '',
     submitLabel: 'say',
     // The side pane always lands here. The Chat tab does once a question has
-    // been asked, so alt+c goes straight to asking the next one (Tab leaves).
+    // been asked, so alt+tab goes straight to asking the next one (Tab leaves).
     ...(!v.embedded || v.items.length ? { autoFocus: true as const } : {}),
     onSubmit: (value) => {
       if (value.trim()) v.onAsk(value.trim())

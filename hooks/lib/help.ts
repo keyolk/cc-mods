@@ -21,8 +21,8 @@ export function helpSections(tab: string, tabKeys: readonly { key: string; label
     {
       title: 'Anywhere',
       rows: [
-        ['alt+`', 'open / close the cockpit (as /cockpit), from the prompt too'],
-        ['alt+tab', 'Claude ⇄ cockpit; from TWeb Page → Claude (alt+c too)'],
+        ['alt+c', 'open / close the cockpit (as /cockpit), from the prompt too; alt+` too'],
+        ['alt+tab', 'Claude ⇄ cockpit keyboard; from TWeb Page → Claude'],
         ['alt+w', 'Web tab: cockpit controls ⇄ TWeb Page keyboard'],
         ['alt+← alt+→', 'wider / narrower cockpit, from the prompt too'],
         ['alt+s', 'search settings, actions and places (from the prompt too)'],

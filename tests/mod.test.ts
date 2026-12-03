@@ -1391,11 +1391,11 @@ test('the Web tab: /web starts the bridge, the region draws a marker, a click re
   const mouse = runs.findLast((a) => a[0] === 'tmux' && a[1] === 'send-keys' && a.includes('-H'))
   const bytes = String.fromCharCode(...mouse!.slice(mouse!.indexOf('-H') + 1).map((h) => parseInt(h, 16)))
   expect(bytes).toMatch(/^\x1b\[<0;\d+;\d+M\x1b\[<0;\d+;\d+m$/)
-  // An actual page event confirms PAGE; alt+tab changes mode first, then sends alt+c to Claude.
+  // An actual page event confirms PAGE; alt+tab changes mode first, then sends alt+tab to Claude.
   await term.pointer({ type: 'down', x: 2, y: 0, button: 'left', in: 'web-region' })
   cockpitFocused = true
   await term.press({ key: 'hk-cockpit-focus' })
-  expect(runs.some((a) => a[0] === 'tmux' && a[1] === 'send-keys' && a.at(-1) === 'M-c')).toBe(true)
+  expect(runs.some((a) => a[0] === 'tmux' && a[1] === 'send-keys' && a.at(-1) === 'M-Tab')).toBe(true)
   expect(JSON.stringify(await term.drawn())).toContain('⌘ CTRL')
 
   // Float: TWeb's own `w` cannot reach it from the page, so the tab has a button.
@@ -2288,7 +2288,7 @@ test('Policy tab: allowed targets carry a remove press, and slack @person resolv
   await ui.unmount()
 })
 
-test('with the cockpit open, the fork offer is asked in the cockpit and the band holds no button that takes alt+c', async ($, on) => {
+test('with the cockpit open, the fork offer is asked in the cockpit and the band holds no button that takes alt+tab', async ($, on) => {
   // A tracked PR, so the band has a row that must not ride along with the fork.
   const pr = { key: 'acme/infra-k8s#9159', url: 'https://github.com/acme/infra-k8s/pull/9159', title: 't', state: 'OPEN', isDraft: false, checks: 'pass', review: '', approvals: 0, unresolved: 0, mergeable: 'MERGEABLE', mergeState: 'BLOCKED', at: 9e15 }
   baseStubs(on, { pane: '%42', fork: JSON.stringify({ p: 0.9, threshold: 0.6 }), store: { prs: { [pr.key]: pr }, 'pr-watch': { [pr.key]: { session: 'sid-1', at: Date.now() } } } })
@@ -3474,7 +3474,7 @@ test('Chat shows the turn in progress under its prompt: steps, tools, what it sa
   await ui.unmount()
 })
 
-test('alt+c from the prompt opens the cockpit when it is closed (the band carries the action)', async ($, on) => {
+test('alt+tab from the prompt opens the cockpit when it is closed (the band carries the action)', async ($, on) => {
   baseStubs(on, { pane: '%42' })
   mock.clock(on)
   on('store.keys', () => ({ value: [] }))
@@ -3495,7 +3495,44 @@ test('alt+c from the prompt opens the cockpit when it is closed (the band carrie
   await band.unmount()
 })
 
-test('alt+←/→ from the prompt: the cockpit takes the keyboard, the chord is replayed into it through tmux, alt+c hands it back; from a field only after the ring moves to the tab button; a refused focus replays nothing', async ($, on) => {
+test('alt+c opens the closed cockpit from the band and closes the shown one from its catcher', async ($, on) => {
+  baseStubs(on, { pane: '%42' })
+  mock.clock(on)
+  on('store.keys', () => ({ value: [] }))
+  let shown = false
+  on('ui.panes', () => ({ value: shown ? [{ id: 'cc-cockpit', isShown: true }] : [] }) as any)
+  const opened: any[] = []
+  const closed: any[] = []
+  on('ui.open', (_$: any, e: any) => {
+    opened.push(e)
+    return { value: { isPlaced: true } } as any
+  })
+  on('ui.close', (_$: any, e: any) => {
+    closed.push(e)
+    return { value: {} } as any
+  })
+  on('ui.focus', () => ({ value: {} }) as any)
+  on('ui.render', ($$: any, e: any) => $$.ui.resolve(e).Text({ children: ['ENGINE ROW'] }))
+  await $.session.start({ surface: null, isInteractive: false, cwd: '/work' })
+  const band = await $.ui.mount({ plugin: 'cc-mods', component: 'AbovePrompt', surface: 'terminal', viewport: { columns: 200, rows: 40 }, props: { bodyColumns: 196 } } as any)
+  const btn: any = await band.find({ key: 'hk-cockpit-toggle' })
+  expect(btn?.props?.action).toBe('diff:dismiss')
+  await band.press({ key: 'hk-cockpit-toggle' })
+  expect(opened.at(-1)).toMatchObject({ id: 'cc-cockpit', focus: true })
+  expect(closed).toHaveLength(0)
+  await band.unmount()
+  shown = true
+  const cockpit = await $.ui.mount<'terminal', 'Pane'>({ ...COCKPIT, surface: 'terminal' } as any)
+  const inside: any = await cockpit.find({ key: 'hk-cockpit-toggle' })
+  expect(inside?.props?.action).toBe('diff:dismiss')
+  const n = opened.length
+  await cockpit.press({ key: 'hk-cockpit-toggle' })
+  expect(closed.at(-1)).toMatchObject({ id: 'cc-cockpit' })
+  expect(opened).toHaveLength(n)
+  await cockpit.unmount()
+})
+
+test('alt+←/→ from the prompt: the cockpit takes the keyboard, the chord is replayed into it through tmux, alt+tab hands it back; from a field only after the ring moves to the tab button; a refused focus replays nothing', async ($, on) => {
   const runs: string[][] = []
   const toasts: string[] = []
   baseStubs(on, { pane: '%42', runs, toasts })
@@ -3516,20 +3553,20 @@ test('alt+←/→ from the prompt: the cockpit takes the keyboard, the chord is 
   expect(((await ui.find({ key: 'hk-shrink' })) as any)?.props?.action).toBe('agents:nextGroup')
   const sends = () => runs.filter((a) => a[0] === 'tmux' && a[1] === 'send-keys').map((a) => a.at(-1))
   await ui.press({ key: 'hk-shrink' })
-  expect(sends()).toEqual(['M-Right', 'M-c'])
+  expect(sends()).toEqual(['M-Right', 'M-Tab'])
   await clock.advance(500)
   // Already in the cockpit (a text field there, PaneField binds the chord to
   // the borrowed action): the ring has to move onto the tab button first.
   // A mounted test pane cannot take a plugin's focus move, so this is the
   // refused case: nothing replayed, which would only come back to the field.
   await ui.press({ key: 'hk-grow' })
-  expect(sends()).toEqual(['M-Right', 'M-c'])
+  expect(sends()).toEqual(['M-Right', 'M-Tab'])
   await clock.advance(500)
   // A draft in the composer refuses the focus: nothing replayed, a toast says why.
   focused = false
   draft = true
   await ui.press({ key: 'hk-grow' })
-  expect(sends()).toEqual(['M-Right', 'M-c'])
+  expect(sends()).toEqual(['M-Right', 'M-Tab'])
   expect(toasts.some((t) => /prompt has text/.test(t))).toBe(true)
   await ui.unmount()
 })
