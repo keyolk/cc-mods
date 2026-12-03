@@ -1928,7 +1928,7 @@ test('MCP heal: /mcp\'s answer row is read while the reconnect runs; "not found"
   expect(submitted.filter((t) => t.includes('[cc-mods] MCP'))).toEqual([])
 })
 
-test('the Now tab shows the Model card from ccproxy usage, and says when ccproxy is too old', async ($, on) => {
+test('the Now tab shows the Model card from ccproxy usage, and drops the card when there is none', async ($, on) => {
   const runs: string[][] = []
   let usageOut = ''
   on('store.keys', () => ({ value: [] }))
@@ -1956,8 +1956,12 @@ test('the Now tab shows the Model card from ccproxy usage, and says when ccproxy
   usageOut = ''
   await $.turn.complete({ turnId: 't9', answer: 'done', durationMs: 5, isAborted: false, usage: null } as any)
   await clock.advance(0)
+  // No usage and no account to log in: no empty Model card on Now (it sat
+  // above the other sessions waiting on the person, 2026-12-04).
   const ui2 = await $.ui.mount({ ...COCKPIT, surface: 'terminal' } as any)
-  expect(JSON.stringify(await ui2.drawn())).toMatch(/too old for usage/)
+  const drawn2 = JSON.stringify(await ui2.drawn())
+  expect(drawn2).not.toMatch(/too old for usage/)
+  expect(drawn2).not.toMatch(/No requests through ccproxy/)
   await ui2.unmount()
 })
 
@@ -3278,6 +3282,9 @@ test('a fork taken while the prompt still runs stops it here and moves it; taken
   await clock.advance(10)
   const ui = await $.ui.mount<'terminal', 'Pane'>({ ...COCKPIT, surface: 'terminal' } as any)
   expect(JSON.stringify(await ui.drawn())).toContain('fork moves this request to a new pane and stops it here')
+  // The offer and its explanation line are one item: the header counts items,
+  // not rows (it said 2 over one offer, 2026-12-04).
+  expect(JSON.stringify(await ui.drawn())).toContain('Needs you 1"')
   // Nothing moved yet: a plugin compaction passes through to core.
   const msg = (role: string, text: string, handle: string) => ({ role, text, toolUses: [], handle })
   const transcript = [msg('user', 'fix the band', 'h1'), msg('assistant', 'fixed', 'h2'), msg('user', 'deploy the docs site please', 'h3'), msg('assistant', 'deploying', 'h4')]

@@ -14,6 +14,7 @@ import { ICON as AUTH_ICON, foldLogins, isProxyId, proxyAccountName, type AuthIt
 import type { MonitorState } from '../lib/monitor'
 import type { Policy } from '../lib/policy'
 import type { SlackThreadState } from '../lib/slack'
+import { isKnownTime } from '../lib/backfill'
 import { since, type Elsewhere, type Todo } from '../lib/elsewhere'
 import { itemKey, runProgress, type NarwhalItem, type NarwhalRun } from '../lib/narwhal'
 import { STUCK, needLabel, needsAttention, prLine, type PrStatus } from '../lib/prs'
@@ -141,7 +142,6 @@ function statusBar(els: Els, v: HomeView): Node {
         : v.state === 'done'
           ? { t: ' ✓ done ', c: C.ok }
           : { t: ' · idle ', c: C.muted }
-  const open = v.policy ? Object.entries(v.policy.caps).filter(([, x]) => x === 'allow').length + Object.keys(v.policy.scopes).length : 0
   return Box({
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -153,9 +153,8 @@ function statusBar(els: Els, v: HomeView): Node {
           Text({ bold: true, color: C.claude, children: ['cockpit'] }),
           Text({ inverse: true, bold: true, color: st.c, children: [st.t] }),
           ...(v.keyboard ? [Text({ inverse: true, bold: true, color: v.keyboard === 'TWeb' ? C.accent : v.keyboard === 'Cockpit' ? C.claude : C.muted, children: [' ⌨ ' + v.keyboard + ' '] })] : []),
-          // No context gauge: the status line under the prompt already shows it
-          // in every pane, including when the cockpit is closed or too narrow.
-          ...(open ? [Text({ color: C.warn, children: ['🔓 ' + open]})] : []),
+          // No context gauge and no open-policy count: the status line under
+          // the prompt already shows both, and the Policy tab carries the count.
           // A goal keeps the session going turn after turn: say so on every tab.
           ...(v.goal && goalVisible(v.goal, v.now) ? [Text({ color: v.goal.active ? C.accent : v.goal.met ? C.ok : C.muted, children: [goalChip(v.goal)] })] : []),
           ...(v.rca ? [Text({ inverse: true, bold: true, color: C.bad, children: [' 🚨 RCA '] })] : []),
@@ -206,7 +205,10 @@ function needsCard(els: Els, v: HomeView, w: number): Node | undefined {
   const expNeed = v.outputs.filter((o) => o.kind === 'exp' && o.path && expNeedsYou(v.exp?.[o.path]))
   // Messages waiting for the person's ok, oldest first: what they are asked about.
   const outbox = v.outputs.filter(waiting).sort((a, b) => a.at - b.at)
-  if (!authBad.length && !prNeed.length && !watch.length && !slackNew.length && !nw.length && !expNeed.length && !outbox.length && !v.resume && !v.fork) return undefined
+  // Items, not rows: the fork offer's explanation line and an outbox entry's
+  // text are part of one item (the header said 3 over 2 items, 2026-12-04).
+  const items = (v.fork && v.onFork ? 1 : 0) + (v.resume ? 1 : 0) + outbox.length + authBad.length + prNeed.length + slackNew.length + expNeed.length + watch.length + nw.length
+  if (!items) return undefined
   const rows: Node[] = [
     ...(v.fork && v.onFork
       ? [
@@ -304,7 +306,7 @@ function needsCard(els: Els, v: HomeView, w: number): Node | undefined {
     borderStyle: 'round',
     borderColor: C.bad,
     paddingX: 1,
-    children: [Text({ bold: true, color: C.bad, children: ['Needs you ' + rows.length] }), ...rows],
+    children: [Text({ bold: true, color: C.bad, children: ['Needs you ' + items] }), ...rows],
   })
 }
 
@@ -437,26 +439,28 @@ function tabBar(els: Els, v: HomeView, active: View): Node {
   const { Box, Button, Text } = els
   const running = v.agents.filter(isRunning).length
   const failed = v.agents.filter((a) => a.status === 'failed').length
-  const outs = v.outputs.filter((o) => o.kind !== 'file' && o.kind !== 'commit' && isMade(o)).length
   const open = v.policy ? Object.values(v.policy.caps).filter((x) => x === 'allow').length + Object.keys(v.policy.scopes).length : 0
   const authBad = v.auth.filter((a) => a.state === 'expired').length
   const authSoon = v.auth.filter((a) => a.state === 'soon').length
-  // Per tab: a count and the tone it deserves, so the row itself says where to look.
+  // Per tab: a mark only when the tab holds something to look at (running or
+  // failed work, open policy, a broken link or login, a pending pick), so the
+  // row itself says where to look. Plain totals (requests, outputs, the model)
+  // were marks on every tab that never asked for anything (2026-12-04).
   const badge: Record<View, { n?: string; tone?: string }> = {
     home: {},
-    flow: { n: String(v.flow.filter((f) => f.kind === 'prompt').length || '') },
+    flow: {},
     graph: { n: failed ? '✗' + failed : running ? '⏳' + running : '', tone: failed ? C.bad : running ? C.warn : undefined },
-    outputs: { n: String(outs || '') },
+    outputs: {},
     policy: { n: open ? '🔓' + open : '', tone: open ? C.warn : undefined },
-    web: v.webLink ? { n: v.webLink === 'down' ? '✗' : v.webLink === 'driving' ? '◐' : '●', tone: v.webLink === 'down' ? C.bad : v.webLink === 'driving' ? C.claude : C.ok } : { n: v.webOn ? '●' : '' },
-    usage: { n: v.usage?.last?.account ? shortModel(v.usage.last.model) : '' },
+    web: v.webLink === 'down' ? { n: '✗', tone: C.bad } : v.webLink === 'driving' ? { n: '◐', tone: C.claude } : {},
+    usage: {},
     auth: { n: authBad ? '✗' + authBad : authSoon ? '⏳' + authSoon : '', tone: authBad ? C.bad : authSoon ? C.warn : undefined },
     settings: {},
     coord: { n: v.decisions ? '⏳' + v.decisions : '', tone: v.decisions ? C.warn : undefined },
   }
   return Box({
     flexDirection: 'row',
-    columnGap: 3,
+    columnGap: 2,
     flexWrap: 'wrap',
     children: TABS.map((t) => {
       const on = t.id === active
@@ -681,7 +685,7 @@ function modelGroup(els: Els, v: HomeView, w: number): Node {
 // them — the history and the results side by side with "now".
 function sessionGroup(els: Els, v: HomeView, w: number): Node {
   const prompts = v.flow.filter((f) => f.kind === 'prompt')
-  const earlier = prompts.slice(-4, -1).reverse()
+  const earlier = prompts.slice(-3, -1).reverse()
   const body: Node[] = []
   for (const p of earlier) {
     const concl = v.flow.find((f) => f.turnId === p.turnId && (f.kind === 'conclusion' || f.kind === 'decision'))
@@ -689,10 +693,14 @@ function sessionGroup(els: Els, v: HomeView, w: number): Node {
     if (concl) body.push(els.Box({ paddingLeft: 2, children: [quiet(els, '↳ ' + clip(concl.text.replace(/^§ /, ''), w - 6))] }))
   }
   const outs = v.outputs.filter((o) => o.kind !== 'file' && o.kind !== 'commit' && isMade(o))
-  const related = v.outputs.filter((o) => !isMade(o)).length
-  if (outs.length || related) {
-    body.push(sub(els, 'Outputs ' + outs.length + (related ? ' · inputs ' + related : '')))
-    for (const o of outs.slice(-4).reverse()) {
+  // Only what came out in the last day: a two-day-old background task was the
+  // first row under "Outputs" and read as current. The rest is one press away.
+  // An output rebuilt from a transcript without stamps carries a sequence
+  // number, not a time: kept, not aged out.
+  const recent = outs.filter((o) => !isKnownTime(o.at) || v.now - o.at < 24 * 3_600_000)
+  if (outs.length) {
+    body.push(sub(els, recent.length ? 'Recent outputs' : outs.length + ' outputs, none today'))
+    for (const o of recent.slice(-3).reverse()) {
       const pr = o.kind === 'pr' ? v.prs.find((x) => x.key === o.title) : undefined
       const tone = pr ? prTone(pr) : C.muted
       const meta = pr ? (needLabel(pr) ?? prLine(pr).split(' · ')[0]!) : ago(o.at, v.now)
@@ -714,41 +722,57 @@ function sessionGroup(els: Els, v: HomeView, w: number): Node {
     }
   }
   const done = v.agents.filter((a) => a.status === 'completed').length
-  const note = [prompts.length ? prompts.length + ' requests' : '', done ? done + ' tasks' : ''].filter(Boolean).join(' · ')
+  const note = [prompts.length ? prompts.length + ' requests' : '', outs.length ? outs.length + ' outputs' : '', done ? done + ' tasks' : ''].filter(Boolean).join(' · ')
   return group(els, v, 'session', 'This session', 'outputs', note, body.length ? body : [quiet(els, 'Nothing recorded yet.')])
 }
 
 // Beyond this session: other windows whose Claude waits on the person (a
-// press jumps there), and today's to-dos from the dayx brief.
-const ATTN = { action: { g: '❗', t: 'needs action', c: C.bad }, ask: { g: '❓', t: 'waiting for you', c: C.warn }, idle: { g: '💤', t: 'idle', c: C.faint }, working: { g: '⏳', t: 'working', c: C.muted } } as const
+// press jumps there), then the ones working, and today's to-dos from the dayx
+// brief. The header counts each state once; a row carries only its glyph, so
+// seven rows no longer repeat "needs action" (2026-12-04).
+const ATTN = { action: { g: '❗', t: 'need action', c: C.bad }, ask: { g: '❓', t: 'asking', c: C.warn }, idle: { g: '💤', t: 'idle', c: C.faint }, working: { g: '⏳', t: 'working', c: C.muted } } as const
+const WAITING_ROWS = 6
+const WORKING_ROWS = 3
 
 function elsewhereGroup(els: Els, v: HomeView, w: number): Node | undefined {
   const { Box, Button, Text } = els
-  const ws = (v.elsewhere ?? []).filter((x) => x.attention === 'action' || x.attention === 'ask')
-  const busy = (v.elsewhere ?? []).filter((x) => x.attention === 'working')
-  const idle = (v.elsewhere ?? []).filter((x) => x.attention === 'idle').length
+  const all = v.elsewhere ?? []
+  const action = all.filter((x) => x.attention === 'action')
+  const ask = all.filter((x) => x.attention === 'ask')
+  const ws = [...action, ...ask]
+  const busy = all.filter((x) => x.attention === 'working')
+  const idle = all.filter((x) => x.attention === 'idle').length
   const todos = (v.todos ?? []).filter((t) => t.kind !== 'summary')
   const summary = (v.todos ?? []).find((t) => t.kind === 'summary')
   if (!ws.length && !busy.length && !todos.length && !summary) return undefined
+  const tally: [number, (typeof ATTN)[keyof typeof ATTN]][] = [
+    [action.length, ATTN.action],
+    [ask.length, ATTN.ask],
+    [busy.length, ATTN.working],
+    [idle, ATTN.idle],
+  ]
+  const counts = tally.filter(([n]) => n > 0).map(([n, a], i) => Text({ color: a.c, children: [(i ? ' · ' : '  ') + n + ' ' + a.t] }))
   const rows: Node[] = []
   // ⧉ beside each: that session's identity, for handing it to another session.
   const copy = (x: Elsewhere) =>
     v.onShareOther && x.session ? [Button({ key: 'share-' + x.target, label: 'copy ' + x.window + "'s identity", plain: true, onPress: () => v.onShareOther!(x), children: [Text({ color: C.accent, children: ['⧉'] })] })] : []
   const row = (x: Elsewhere, parts: Node[]) =>
     Box({ flexDirection: 'row', columnGap: 1, children: [...copy(x), v.onWindow ? Button({ key: 'win-' + x.target, label: x.window, plain: true, onPress: () => v.onWindow!(x.target), children: parts }) : Box({ flexDirection: 'row', children: parts })] })
-  for (const x of [...ws.slice(0, 8), ...busy.slice(0, 6)]) {
+  const draw = (x: Elsewhere, dim: boolean) => {
     const a = ATTN[x.attention]
-    const parts = [
+    return row(x, [
       Text({ color: a.c, children: [a.g + ' '] }),
-      Text({ bold: true, children: [clip(x.window, 22).padEnd(22)] }),
-      Text({ color: a.c, children: [' ' + a.t] }),
-      Text({ color: C.muted, children: [x.title ? ' · ' + clip(x.title, Math.max(10, w - 60)) : ''] }),
-      Text({ color: C.faint, children: [x.since ? '  ' + since(x.since, v.now) : ''] }),
-    ]
-    rows.push(row(x, parts))
+      Text({ bold: !dim, color: dim ? C.muted : undefined, children: [clip(x.window, 20).padEnd(21)] }),
+      // The age in its own column before the title, so the ages line up
+      // whether or not a window has a title.
+      Text({ color: C.faint, children: [(x.since ? since(x.since, v.now) : '').padStart(4) + '  '] }),
+      Text({ color: C.muted, children: [x.title ? clip(x.title, Math.max(10, w - 36)) : ''] }),
+    ])
   }
-  if (ws.length > 8) rows.push(Text({ color: C.muted, children: ['  +' + (ws.length - 8) + ' more windows waiting'] }))
-  if (idle) rows.push(Text({ color: C.faint, children: ['💤 ' + idle + ' idle sessions'] }))
+  for (const x of ws.slice(0, WAITING_ROWS)) rows.push(draw(x, false))
+  if (ws.length > WAITING_ROWS) rows.push(Text({ color: C.muted, children: ['  +' + (ws.length - WAITING_ROWS) + ' more waiting'] }))
+  for (const x of busy.slice(0, WORKING_ROWS)) rows.push(draw(x, true))
+  if (busy.length > WORKING_ROWS) rows.push(Text({ color: C.faint, children: ['  +' + (busy.length - WORKING_ROWS) + ' more working'] }))
   if (todos.length || summary) {
     rows.push(Box({ marginTop: rows.length ? 1 : 0, flexDirection: 'row', children: [Text({ bold: true, children: ['Today'] }), Text({ color: C.faint, children: [summary ? '  ' + clip(summary.text, w - 8) : ''] })] }))
     const ICON = { due: '⏰', open: '◻', turn: '→', summary: '' } as const
@@ -757,9 +781,9 @@ function elsewhereGroup(els: Els, v: HomeView, w: number): Node | undefined {
   return Box({
     flexDirection: 'column',
     borderStyle: 'round',
-    borderColor: ws.some((x) => x.attention === 'action') ? C.bad : C.faint,
+    borderColor: action.length ? C.bad : ask.length ? C.warn : C.faint,
     paddingX: 1,
-    children: [Text({ bold: true, children: ['Elsewhere'] }), ...rows],
+    children: [Box({ flexDirection: 'row', children: [Text({ bold: true, children: ['Other sessions'] }), ...counts] }), ...rows],
   })
 }
 
@@ -771,8 +795,15 @@ export function renderHome(els: Els, v: HomeView): Node {
   const goal = goalCard(els, v, v.width - 4)
   const rca = rcaCard(els, v, v.width - 4)
   const login = v.login && v.onLogin ? mcpLoginCard(els, v.login, v.onLogin) : undefined
-  const groups = [nowGroup(els, v, colW), sessionGroup(els, v, colW)]
-  const model = modelGroup(els, v, v.width - 4)
+  // A session with nothing yet draws no cards for it: two empty boxes ("No
+  // requests yet", "Nothing recorded yet") said nothing the prompt does not.
+  const fresh = !v.flow.some((f) => f.kind === 'prompt') && !v.agents.length && !v.monitors.length && !(v.follows ?? []).length && !v.outputs.some((o) => o.kind !== 'file' && o.kind !== 'commit')
+  const groups = fresh ? [] : [nowGroup(els, v, colW), sessionGroup(els, v, colW)]
+  // The model card only when there is something to read: a served request or
+  // an account that needs a login. Otherwise it was an empty card ("No
+  // requests through ccproxy yet") above sessions waiting on the person, and
+  // the status line under the prompt already shows every account's quota.
+  const model = v.usage?.last || v.auth.some((a) => isProxyId(a.id) && a.state === 'expired') ? modelGroup(els, v, v.width - 4) : undefined
   const away = elsewhereGroup(els, v, v.width - 4)
   const body = Box({
     flexDirection: 'column',
@@ -781,14 +812,16 @@ export function renderHome(els: Els, v: HomeView): Node {
       ...(login ? [Box({ marginTop: 1, children: [login] })] : []),
       ...(goal ? [Box({ marginTop: 1, children: [goal] })] : []),
       ...(needs ? [Box({ marginTop: 1, children: [needs] })] : []),
-      Box({
+      // Other sessions waiting on the person come right after this one's: both
+      // are "what needs me", and they sat under the model card before.
+      ...(away ? [Box({ marginTop: 1, flexDirection: 'column', children: [away] })] : []),
+      ...(groups.length ? [Box({
         marginTop: 1,
         flexDirection: two ? 'row' : 'column',
         columnGap: 1,
         children: two ? groups.map((g) => Box({ flexDirection: 'column', width: '50%', children: [g] })) : groups,
-      }),
-      Box({ marginTop: 1, flexDirection: 'column', children: [model] }),
-      ...(away ? [Box({ marginTop: 1, flexDirection: 'column', children: [away] })] : []),
+      })] : []),
+      ...(model ? [Box({ marginTop: 1, flexDirection: 'column', children: [model] })] : []),
     ],
   })
   return frame(els, v, 'home', body, [['Tab', 'move']], v.win)
