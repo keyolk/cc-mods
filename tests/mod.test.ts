@@ -2120,7 +2120,7 @@ test('cockpitOnStart off leaves the cockpit closed', { options: { cockpitOnStart
   expect(opens).toEqual([])
 })
 
-test('a Slack thread pasted into a prompt is an input, not an output: In/Out › Inputs (and its Slack tab); opens from the palette', async ($, on) => {
+test('a Slack thread pasted into a prompt is an input, not an output: In/Out › Slack lists it under in + out and in, not out; opens from the palette', async ($, on) => {
   const runs = baseStubs(on)
   mock.clock(on)
   on('store.keys', () => ({ value: [] }))
@@ -2128,14 +2128,21 @@ test('a Slack thread pasted into a prompt is an input, not an output: In/Out ›
   await $.prompt.submit({ text: 'follow up https://acme.slack.com/archives/C0123ABCD45/p1791965000123456?thread_ts=1791964929.501939', origin: { kind: 'composer' }, wait: false } as any)
   const ui = await $.ui.mount<'terminal', 'Pane'>({ ...COCKPIT, surface: 'terminal' } as any)
   await ui.press({ key: 'cockpit-outputs' })
-  // All lists what the session made; a pasted thread is what it was handed.
-  expect(await ui.find({ key: 'out-slack:C0123ABCD45:1791964929.501939' })).toBeUndefined()
+  // Kinds first, then in / out inside them: by default a kind shows both; a
+  // pasted thread is what the session was handed, so `out` drops it.
+  const row = 'out-slack:C0123ABCD45:1791964929.501939'
+  expect(await ui.find({ key: row })).toBeDefined()
   await ui.press({ key: 'tab-slack' })
-  expect(await ui.find({ key: 'out-slack:C0123ABCD45:1791964929.501939' })).toBeUndefined()
+  expect(await ui.find({ key: row })).toBeDefined()
+  await ui.press({ key: 'side-out' })
+  expect(await ui.find({ key: row })).toBeUndefined()
   await ui.press({ key: 'side-in' })
-  expect(await ui.find({ key: 'out-slack:C0123ABCD45:1791964929.501939' })).toBeDefined()
+  expect(await ui.find({ key: row })).toBeDefined()
+  // The side stays while the kind changes.
   await ui.press({ key: 'tab-all' })
-  expect(await ui.find({ key: 'out-slack:C0123ABCD45:1791964929.501939' })).toBeDefined()
+  expect(await ui.find({ key: row })).toBeDefined()
+  await ui.press({ key: 'side-all' })
+  expect(await ui.find({ key: row })).toBeDefined()
   await ui.press({ key: 'palette-toggle' })
   await ui.input({ key: 'palette-query', text: 'slack', kind: 'change' })
   await ui.press({ key: 'palette-slack:https://acme.slack.com/archives/C0123ABCD45/p1791964929501939' })
@@ -2143,7 +2150,7 @@ test('a Slack thread pasted into a prompt is an input, not an output: In/Out ›
   await ui.unmount()
 })
 
-test('images pasted before the mod watched come back from the transcript and list in In/Out › Inputs › Pastes; the preview hands the terminal the bytes', async ($, on) => {
+test('images pasted before the mod watched come back from the transcript and list in In/Out › Pastes › in; the preview hands the terminal the bytes', async ($, on) => {
   const runs: string[][] = []
   const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
   const file = '/home/u/.claude/state/cc-mods/pastes/sid-1/image-3.png'
@@ -2160,10 +2167,11 @@ test('images pasted before the mod watched come back from the transcript and lis
   expect(call?.slice(2)).toEqual(['/home/u/.claude-cco/projects/-work/sid-1.jsonl', '/home/u/.claude/state/cc-mods/pastes/sid-1', '20'])
   const ui = await $.ui.mount<'terminal', 'Pane'>({ ...COCKPIT, surface: 'terminal' } as any)
   await ui.press({ key: 'cockpit-outputs' })
-  // A paste is something handed in: not under Outputs.
+  // A paste is something handed in: not under out.
+  await ui.press({ key: 'side-out' })
   expect(await ui.find({ key: 'out-paste:' + file })).toBeUndefined()
-  await ui.press({ key: 'side-in' })
   await ui.press({ key: 'tab-paste' })
+  await ui.press({ key: 'side-in' })
   expect(JSON.stringify(await ui.drawn())).toContain('[Image #3] · the band clips here')
   await ui.press({ key: 'out-paste:' + file })
   for (let i = 0; i < 50 && !JSON.stringify(await ui.drawn()).includes(PNG); i++) await clock.advance(10)

@@ -3555,8 +3555,8 @@ async function runPaletteItem($: any, item: PaletteItem) {
   if (kind === 'go' && a === 'side') return landOn($, { view: 'flow' }, 'side-input')
   if (kind === 'go' && a === 'scope') return landOn($, { view: 'policy' }, 'scope-input')
   if (kind === 'go' && a === 'out-filter') return landOn($, { view: 'outputs', outSel: '' }, 'out-filter')
-  if (kind === 'out' && a) return landOn($, { view: 'outputs', outTab: a, outSel: '' }, 'tab-' + a)
-  if (kind === 'out-side' && a) return landOn($, { view: 'outputs', outSide: a, outTab: 'all', outSel: '' }, 'side-' + a)
+  if (kind === 'out' && a) return landOn($, { view: 'outputs', outTab: a, outSide: 'all', outSel: '' }, 'tab-' + a)
+  if (kind === 'out-side' && a) return landOn($, { view: 'outputs', outSide: a, outSel: '' }, 'side-' + a)
   if (kind === 'chat' && a) return landOn($, { view: 'flow', flowFilter: a, flowSel: -1 }, 'tab-' + a)
   if (kind === 'policy' && a && b) return void (await applyPolicy($, [a, b]))
   if (kind === 'route' && (a === 'effort' || a === 'model')) return void (await applyPolicy($, [b === 'on' ? 'allow' : 'inherit', a === 'effort' ? 'auto_effort' : 'auto_model']))
@@ -5725,7 +5725,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
         query: ui.outQuery ?? '',
         onQuery: (q) => setUi({ outQuery: q, outSel: '' }),
         onFocusQuery: () => void $.ui.focus({ requestId: COCKPIT, key: 'out-filter' }).catch(() => undefined),
-        side: (ui.outSide ?? 'out') as OutSide,
+        side: (ui.outSide ?? 'all') as OutSide,
         onSide: (sd) => setUi({ outSide: sd, outSel: '' }),
         scope,
         selected: ui.outSel || undefined,

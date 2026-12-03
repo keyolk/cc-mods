@@ -1436,6 +1436,8 @@ test('outputs: what the session made, apart from what it was handed or looked at
   const both = [replied, ...pasted.map((o) => ({ ...o, id: o.id + 'x' }))]
   expect(filterOutputs(both, 'all', 'in').length).toBe(1)
   expect(filterOutputs(both, 'slack', 'out').map((o) => o.detail)).toEqual(['replied'])
+  // in + out (the default) keeps both sides of the kind.
+  expect(filterOutputs(both, 'slack').length).toBe(filterOutputs(both, 'slack', 'out').length + filterOutputs(both, 'slack', 'in').length)
 })
 
 test('auth: claude mcp list gives each server its state; names without claude.ai are the person\'s own', () => {

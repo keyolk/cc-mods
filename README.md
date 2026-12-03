@@ -155,7 +155,13 @@ longer drops to the prompt:
 
 ## In/Out filter
 
-The In/Out tab (4) has a filter field above its list (`g` puts the keyboard
+The In/Out tab (4) lists kinds first (All, To send, PR, Docs, Files, Jira,
+Slack, …). Under the kind row, `in + out` (`t`, the default), `out` (`m`,
+made here) and `in` (`n`, brought in, read or mentioned) narrow that kind;
+each shows how many of the kind's items it keeps. Picking a kind from the
+palette shows all of it again.
+
+It also has a filter field above its list (`g` puts the keyboard
 in it; the palette's "Filter In/Out by words" too). Every word typed must
 appear somewhere in an item: its kind and that kind's words (`jira` for
 tickets, `doc` for artifacts, `task` for background tasks), title, URL, path,
@@ -1068,7 +1074,7 @@ tab's engine/device/frame rate/DevTools, and cockpit commands. Typing filters
 (fuzzy, by title and keywords), Enter runs the first match, a click runs any.
 Several words match each on its own, in any order (`side question`, `chat decisions`).
 It also lists places inside tabs — the side question field, each In/Out list
-(PRs, Jira, Slack, …) and Inputs, the Chat filters, the Policy target field —
+(PRs, Jira, Slack, …) and its in / out filter, the Chat filters, the Policy target field —
 and a pick that goes somewhere puts the keyboard there: `alt+tab alt+s side
 question Enter` leaves you typing the side question.
 
