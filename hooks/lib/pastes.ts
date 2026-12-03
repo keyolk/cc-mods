@@ -51,10 +51,3 @@ export function pasteOutput(path: string, img: PasteImage, prompt: string, at: n
 function kb(bytes: number): string {
   return bytes >= 1024 * 1024 ? (bytes / 1024 / 1024).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB'
 }
-
-// The command that turns a non-PNG file into the PNG beside it: sips on a
-// Mac, Pillow elsewhere (warren workspaces have it; ImageMagick is absent).
-export function convertCommand(platform: string, src: string, dst: string): string[] {
-  if (platform === 'darwin') return ['sips', '-s', 'format', 'png', src, '--out', dst]
-  return ['python3', '-c', 'import sys\nfrom PIL import Image\nImage.open(sys.argv[1]).save(sys.argv[2], "PNG")', src, dst]
-}

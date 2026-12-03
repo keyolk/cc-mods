@@ -5,7 +5,7 @@ import { expFromAnswer, expFromTool, expNeedsYou, expPreview, expStatus, lastMes
 import { alertContexts, alertOf, rcaGrants, restoreArgvs } from '../hooks/lib/rca'
 import { identityText } from '../hooks/lib/identity'
 import { cockpitColumns } from '../hooks/lib/layout'
-import { convertCommand, imageNumbers, pasteOutput, pastePath, promptGist } from '../hooks/lib/pastes'
+import { imageNumbers, pasteOutput, pastePath, promptGist } from '../hooks/lib/pastes'
 // Pure library tests: no engine, just functions.
 import { expect, test } from 'claude-code/testing'
 
@@ -1978,6 +1978,4 @@ test('pastes: placeholders in order, one file per image number, non-PNG noted', 
   expect(o.kind).toBe('paste')
   expect(o.title).toBe('[Image #1] · compare')
   expect(o.detail).toBe('3 KB · jpg')
-  expect(convertCommand('darwin', 'a.jpg', 'a.png')[0]).toBe('sips')
-  expect(convertCommand('linux', 'a.jpg', 'a.png')[0]).toBe('python3')
 })

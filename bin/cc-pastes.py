@@ -2,6 +2,7 @@
 """Pull the images a person pasted into a session out of its transcript.
 
 usage: cc-pastes.py <transcript.jsonl> <out-dir> [limit]
+       cc-pastes.py --stdin <dst.png> <media-type>   (base64 on stdin)
 
 The hooks module cannot see images from before a compaction ($.session.messages
 holds only what follows the summary), and a transcript is often over the 4 MiB
@@ -11,6 +12,9 @@ each image as <out-dir>/image-<N>.png (converting JPEG and others: sips on a
 Mac, Pillow elsewhere), and prints one JSON object per image on stdout:
 {"n", "path", "prompt", "at", "bytes", "mediaType"}. An image already on disk is
 listed, not written again.
+
+--stdin writes one image the hooks module read with $.prompt.media: $.fs.write
+takes text only, so the bytes come here as base64 and leave as a PNG.
 """
 
 import base64
@@ -69,7 +73,28 @@ def pastes(path: str):
                 yield n, text, epoch_ms(row.get("timestamp", "")), b["source"].get("media_type", "image/png"), b["source"].get("data", "")
 
 
+def write_png(raw: bytes, media: str, dst: str) -> bool:
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if media.lower() == "image/png":
+        with open(dst, "wb") as f:
+            f.write(raw)
+        return True
+    tmp = dst[: -len(".png")] + "." + EXT.get(media.lower(), "img")
+    with open(tmp, "wb") as f:
+        f.write(raw)
+    ok = to_png(tmp, dst)
+    os.remove(tmp)
+    return ok
+
+
 def main() -> int:
+    if len(sys.argv) == 4 and sys.argv[1] == "--stdin":
+        dst, media = sys.argv[2], sys.argv[3]
+        raw = base64.b64decode(sys.stdin.read())
+        if not write_png(raw, media, dst):
+            return 1
+        print(json.dumps({"path": dst, "bytes": len(raw)}))
+        return 0
     if len(sys.argv) < 3:
         print(__doc__, file=sys.stderr)
         return 2
@@ -86,18 +111,8 @@ def main() -> int:
         text, at, media, data = found[n]
         dst = os.path.join(out, f"image-{n}.png")
         raw = base64.b64decode(data)
-        if not os.path.exists(dst):
-            if media.lower() == "image/png":
-                with open(dst, "wb") as f:
-                    f.write(raw)
-            else:
-                tmp = os.path.join(out, f"image-{n}.{EXT.get(media.lower(), 'img')}")
-                with open(tmp, "wb") as f:
-                    f.write(raw)
-                ok = to_png(tmp, dst)
-                os.remove(tmp)
-                if not ok:
-                    continue
+        if not os.path.exists(dst) and not write_png(raw, media, dst):
+            continue
         print(json.dumps({"n": n, "path": dst, "prompt": text, "at": at, "bytes": len(raw), "mediaType": media}, ensure_ascii=False))
     return 0
 

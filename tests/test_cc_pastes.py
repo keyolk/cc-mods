@@ -53,6 +53,25 @@ class PastesTest(unittest.TestCase):
         self.assertEqual([g["n"] for g in got], [4, 5])
         self.assertEqual(files, ["image-4.png", "image-5.png"])
 
+    def test_stdin_writes_one_image_and_converts_a_jpeg(self):
+        with tempfile.TemporaryDirectory() as d:
+            png = pathlib.Path(d) / "a.png"
+            png.write_bytes(__import__("base64").b64decode(PNG))
+            jpg = pathlib.Path(d) / "a.jpg"
+            # sips on a Mac; elsewhere the test needs Pillow, as the script does.
+            if subprocess.run(["sh", "-c", "command -v sips"], capture_output=True).returncode == 0:
+                subprocess.run(["sips", "-s", "format", "jpeg", str(png), "--out", str(jpg)], capture_output=True, check=True)
+            else:
+                from PIL import Image
+
+                Image.open(png).convert("RGB").save(jpg, "JPEG")
+            data = __import__("base64").b64encode(jpg.read_bytes()).decode()
+            dst = pathlib.Path(d) / "s" / "image-1.png"
+            r = subprocess.run([sys.executable, str(SCRIPT), "--stdin", str(dst), "image/jpeg"], input=data, capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(r.stdout)["path"], str(dst))
+            self.assertEqual(dst.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(sorted(p.name for p in dst.parent.iterdir()), ["image-1.png"])
+
 
 if __name__ == "__main__":
     unittest.main()

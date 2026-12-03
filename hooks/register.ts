@@ -42,7 +42,7 @@ import { cockpitColumns } from './lib/layout'
 import { RCA_MS, alertOf, rcaGrants, rcaSection, restoreArgvs, type Alert, type Grant, type RcaState } from './lib/rca'
 import { identityText } from './lib/identity'
 import type { LiveTurn } from './views/flow'
-import { convertCommand, extOf, imageNumbers, pasteOutput, pastePath, type PasteImage } from './lib/pastes'
+import { imageNumbers, pasteOutput, pastePath, type PasteImage } from './lib/pastes'
 import { FORK_STALE_AFTER, forkEffect, forkPhase, forkPrompt, movedSection, setAsideMoved, type ForkOffer } from './lib/fork'
 import { parseGoal, type Goal } from './lib/goal'
 import { capAnswers, isHumanPrompt, parseStamps, rebuild, transcriptPath, type BackfillMessage } from './lib/backfill'
@@ -1229,7 +1229,6 @@ async function resumeGod($: any) {
 // Pastes lists them and its preview draws them.
 const PASTE_KEEP_DAYS = 14
 let pastesBackfilled = ''
-let pasteMac: boolean | undefined
 
 const pasteDir = () => home + '/.claude/state/cc-mods/pastes'
 
@@ -1237,18 +1236,10 @@ async function savePaste($: any, img: PasteImage, i: number, prompt: string, at:
   const path = pastePath(pasteDir(), sid, img, i)
   const bytes = Math.floor((img.base64.length * 3) / 4)
   if (await $.fs.exists(path).catch(() => false)) return pasteOutput(path, img, prompt, at, bytes, turnId)
-  const png = img.mediaType.toLowerCase() === 'image/png'
-  const src = png ? path : path.replace(/\.png$/, '.' + extOf(img.mediaType))
-  const dir = path.slice(0, path.lastIndexOf('/'))
-  const mk = await $.process.run(['mkdir', '-p', dir], { timeoutMs: 3000 })
-  if (mk.exitCode !== 0) return void $.ui.log('paste: mkdir ' + dir + ' failed: ' + clip(mk.stderr, 160), { to: 'debug' })
-  await $.fs.write(src, { base64: img.base64 })
-  if (!png) {
-    pasteMac ??= await $.fs.exists('/usr/bin/sips').catch(() => false)
-    const r = await $.process.run(convertCommand(pasteMac ? 'darwin' : 'linux', src, path), { timeoutMs: 15000 })
-    await $.fs.remove(src).catch(() => undefined) // ok: the PNG is what is kept
-    if (r.exitCode !== 0) return void $.ui.log('paste: ' + extOf(img.mediaType) + ' to png failed: ' + clip(r.stderr, 200), { to: 'debug' })
-  }
+  // $.fs.write takes text only (a { base64 } write is refused by the host
+  // check): the script decodes the bytes and converts a JPEG to PNG.
+  const r = await $.process.run(['python3', $.plugin.root + '/bin/cc-pastes.py', '--stdin', path, img.mediaType], { stdin: img.base64, timeoutMs: 30000 })
+  if (r.exitCode !== 0) return void $.ui.log('paste: writing ' + path + ' failed: ' + clip(r.stderr, 200), { to: 'debug' })
   return pasteOutput(path, img, prompt, at, bytes, turnId)
 }
 
