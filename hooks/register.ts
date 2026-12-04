@@ -962,6 +962,15 @@ async function backfillHints($: any) {
   if (add.length) await update($, hintsA, (hs) => [...add, ...hs].slice(-200))
 }
 
+// A turn whose final state is an `action` (the person must act outside the
+// session) is handed to the harness, which decides whether anyone is looking
+// and, in a warren workspace when no one is, marks it Needs you so the owner
+// gets a Slack DM (escalate.py). Called only where the final state is
+// published, so a turn auto-continue carries on never escalates.
+function escalateTurn($: any, attention: Attention) {
+  if (attention === 'action') void bridge($, 'escalate', { attention, pane: pane ?? '', cwd })
+}
+
 async function bridge($: any, cmd: string, req: unknown): Promise<any> {
   try {
     const r = await $.process.run(['python3', $.plugin.root + '/bin/cc-bridge.py', cmd], {
@@ -4354,6 +4363,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
       const att = await bridge($, 'attention', { message: answer })
       const attention: Attention = att.attention === 'ask' || att.attention === 'action' ? att.attention : 'none'
       await publish($, attention === 'none' ? 'done' : 'waiting', attention)
+      escalateTurn($, attention)
       return result
     }
     await update($, turnsA, (ts) => ts.map((t) => (t.turnId === e.turnId ? { ...t, endedAt: now } : t)))
@@ -4386,6 +4396,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
       return result
     }
     await publish($, attention === 'none' ? 'done' : 'waiting', attention)
+    escalateTurn($, attention)
     idleTimer = $.clock.after(IDLE_MS, () => {
       // 💤: done and untouched for 30 minutes. Keeps ask/action as they were.
       if (attention === 'none') void publish($, 'waiting', 'none')

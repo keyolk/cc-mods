@@ -13,6 +13,7 @@ subcommand reads JSON on stdin and prints one JSON object.
     goal       {"transcript": str}               -> {"goal": {condition, active, met, setAt, checks, lastAt, reason, ended, endedAt}|null}
     jev_usage  {"now": float, "session"?: str}  -> {"today", "week", "session"?, "hours": [24], "callers", "kinds", "gateway"}
     policy     {"answer": str, "blocks": [str], "caps": {cap: value}} -> {"grant": {argv, label, minutes, why}|null, "confidence": float}
+    escalate   {"attention": str, "pane": str, "cwd": str} -> {"route": "none|warren-needs-you", "why": str}
 
 Failure is always an answer, never a traceback: the mod treats a missing
 value as "undecided" and keeps its default behaviour.
@@ -82,6 +83,17 @@ def _proceed(tq, message: str) -> dict | None:
         # Not sure enough to answer for the person: it is still a question.
         return {"attention": tq.ASK, "proceed": conf >= PROCEED_MIN, "confidence": conf}
     return {"attention": pick, "proceed": False, "confidence": conf}
+
+
+def escalate(req: dict) -> dict:
+    # Whether a finished turn's attention must reach a person who is not
+    # looking, and the act of reaching them, are the harness's (escalate.py):
+    # the mod only says when a turn's final state is published.
+    try:
+        import escalate as esc
+        return esc.run(req)
+    except Exception as exc:
+        return {"route": "none", "error": str(exc)}
 
 
 def fork(req: dict) -> dict:
@@ -455,7 +467,7 @@ def main() -> int:
     # jev.py names the caller by argv[0]; one name per bridge command keeps the
     # fork hint apart from routing in the cockpit's per-hook rows.
     sys.argv[0] = f"cc-bridge:{cmd}"
-    fn = {"attention": attention, "fork": fork, "neighbors": neighbors, "route": route, "jev_usage": jev_usage, "goal": goal, "policy": policy}.get(cmd)
+    fn = {"attention": attention, "fork": fork, "neighbors": neighbors, "route": route, "jev_usage": jev_usage, "goal": goal, "policy": policy, "escalate": escalate}.get(cmd)
     print(json.dumps(fn(req) if fn else {"error": f"unknown command {cmd!r}"}))
     return 0
 
