@@ -1,4 +1,4 @@
-// Claude Code's session registry (~/.claude/sessions/<pid>.json): a
+// Claude Code's session registry (<config dir>/sessions/<pid>.json): a
 // session's id, name and pid, read one file at a time. Pure: coord.ts reads
 // the files.
 //
@@ -12,6 +12,17 @@
 // itself.
 
 export type RegSession = { name?: string; pids: number[]; at: number }
+
+// One registry folder per Claude config dir. ccoc (cco on the laptop) starts
+// sessions with CLAUDE_CONFIG_DIR=~/.claude-cco, and they register there, not
+// in ~/.claude: on 2026-12-04, 18 of 22 live sessions were only in
+// ~/.claude-cco/sessions, so the roster and the office never saw them. A
+// folder that does not exist (a warren workspace has no ~/.claude-cco) is
+// read as empty.
+export const REGISTRY_DIRS = ['/.claude/sessions', '/.claude-cco/sessions'] as const
+export function registryDirs(home: string): string[] {
+  return REGISTRY_DIRS.map((d) => home + d)
+}
 
 // The first JSON value in raw, or undefined: trailing bytes after a complete
 // object or array (a torn rewrite's leftover) are ignored.

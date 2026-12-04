@@ -1,4 +1,4 @@
-"""Claude Code's session registry (~/.claude/sessions/<pid>.json), read one
+"""Claude Code's session registry (<config dir>/sessions/<pid>.json), read one
 file at a time.
 
 Claude Code rewrites a registry file in place, and a shorter record written
@@ -37,9 +37,19 @@ def load(path: str) -> dict | None:
     return d if isinstance(d, dict) else None
 
 
+# One registry folder per Claude config dir: ccoc (cco on the laptop) runs
+# sessions with CLAUDE_CONFIG_DIR=~/.claude-cco, and they register there. On
+# 2026-12-04, 18 of 22 live sessions were only in ~/.claude-cco/sessions and
+# the office called them gone. hooks/lib/registry.ts keeps the same list.
+DIRS = ("~/.claude/sessions", "~/.claude-cco/sessions")
+
+
 def files() -> list[str]:
     # Expanded on each call: a test sets HOME in-process.
-    return glob.glob(os.path.expanduser("~/.claude/sessions/*.json"))
+    out: list[str] = []
+    for d in DIRS:
+        out.extend(glob.glob(os.path.join(os.path.expanduser(d), "*.json")))
+    return out
 
 
 def entries() -> tuple[list[tuple[str, dict]], bool]:

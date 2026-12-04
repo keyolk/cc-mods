@@ -3,7 +3,7 @@
 // others. No engine.
 import { expect, test } from 'claude-code/testing'
 
-import { leadingJson, parseRegistry } from '../hooks/lib/registry'
+import { leadingJson, parseRegistry, registryDirs } from '../hooks/lib/registry'
 
 const rec = (pid: number, sessionId: string, name?: string, updatedAt = 1) => JSON.stringify({ pid, sessionId, ...(name ? { name } : {}), updatedAt })
 
@@ -33,4 +33,12 @@ test('registry: a resumed session keeps every pid, and the newest named record n
     { name: '3.json', text: rec(3, 's1', undefined, 20) },
   ])
   expect(m.get('s1')).toMatchObject({ name: 'new-name', pids: [1, 2, 3] })
+})
+
+test('registry: both config dirs are read, ~/.claude and the cco one', () => {
+  // Live 2026-12-04: 18 of 22 live sessions were only in ~/.claude-cco/sessions.
+  expect(registryDirs('/h')).toEqual(['/h/.claude/sessions', '/h/.claude-cco/sessions'])
+  // A session found in either folder is one session: the map is by id.
+  const m = parseRegistry([{ name: '1.json', text: rec(1, 's1', 'a') }, { name: '2.json', text: rec(2, 's2', 'b') }])
+  expect([...m.keys()]).toEqual(['s1', 's2'])
 })

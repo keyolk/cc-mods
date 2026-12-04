@@ -24,7 +24,7 @@ import { briefState, decisionLines, stampRelayed, withLogged } from './lib/coord
 import { ASKS_DIR, parseAskFile, type AskSeen } from './lib/headsup'
 import { DEFER_DIR, DEFER_LIST, parseDeferred } from './lib/defer'
 import { INLINE_MAX, appended, parseInbox, spillDir, spilled, stripProvenance } from './lib/inbox'
-import { parseRegistry, type RegSession } from './lib/registry'
+import { parseRegistry, registryDirs, type RegSession } from './lib/registry'
 import { SUM_MODEL, applied, parseFirst, parseLast, parseSummaries, parseSums, personLines, plan, sumRequest, type SumIn, type Summaries } from './lib/coordsum'
 
 // What register.ts lends: the session, and its policy. God mode keeps "the
@@ -198,20 +198,22 @@ async function save($: any, l: Ledger) {
 
 // Claude Code's session registry, each file read and parsed on its own
 // (lib/registry.ts: a torn file hides only itself). Kept REG_MS: the roster,
-// the tick and every coord tool ask for names, and one read is ~25 files.
+// the tick and every coord tool ask for names, and one read is ~45 files
+// across both config dirs.
 const REG_MS = 5_000
 let reg: { at: number; m: Map<string, RegSession> } | undefined
 async function registry($: any): Promise<Map<string, RegSession>> {
   if (reg && Date.now() - reg.at < REG_MS) return reg.m
-  const dir = ctx!.home() + '/.claude/sessions'
-  let listed: string[] = []
-  try {
-    const list = (await $.fs.list(dir)) as { name: string; kind?: string }[]
-    listed = list.filter((e) => e.name.endsWith('.json') && e.kind === 'file').map((e) => e.name)
-  } catch {
-    // no registry folder (or no fs.list): no names, and every pid unknown
+  const listed: { dir: string; name: string }[] = []
+  for (const dir of registryDirs(ctx!.home())) {
+    try {
+      const list = (await $.fs.list(dir)) as { name: string; kind?: string }[]
+      for (const e of list) if (e.name.endsWith('.json') && e.kind === 'file') listed.push({ dir, name: e.name })
+    } catch {
+      // no such registry folder (or no fs.list): nothing from it
+    }
   }
-  const files = await Promise.all(listed.map(async (name) => ({ name, text: await $.fs.read(dir + '/' + name).then((r: any) => (typeof r === 'string' ? r : r?.text)).catch(() => undefined) })))
+  const files = await Promise.all(listed.map(async ({ dir, name }) => ({ name, text: await $.fs.read(dir + '/' + name).then((r: any) => (typeof r === 'string' ? r : r?.text)).catch(() => undefined) })))
   const m = parseRegistry(files)
   reg = { at: Date.now(), m }
   return m
