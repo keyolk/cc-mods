@@ -452,6 +452,25 @@ test('without auto_continue a proceed question waits for the person', async ($, 
   expect(submitted.filter((t) => t.includes('auto_continue'))).toEqual([])
 })
 
+test('a turn ending in an action asks the harness to escalate it, with the pane; an ask does not', async ($, on) => {
+  let pick = 'action'
+  const runs = baseStubs(on, { pane: '%42', attention: () => ({ attention: pick, proceed: false }) })
+  on('turn.start', (_$: any, e: any) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: '' }))
+  const clock = mock.clock(on)
+  await $.session.start({ surface: null, isInteractive: false, cwd: '/work' })
+  const escalations = () => runs.filter((a) => String(a[1] ?? '').endsWith('cc-bridge.py') && a[2] === 'escalate')
+  await $.turn.start({ turnId: 't1', text: 'x' })
+  await $.turn.complete({ turnId: 't1', answer: 'PR을 머지해 주세요.', durationMs: 5, isAborted: false, usage: null } as any)
+  await clock.advance(5_000)
+  expect(escalations().length).toBe(1)
+  pick = 'ask'
+  await $.turn.start({ turnId: 't2', text: 'y' })
+  await $.turn.complete({ turnId: 't2', answer: '어느 쪽으로 할까요?', durationMs: 5, isAborted: false, usage: null } as any)
+  await clock.advance(5_000)
+  expect(escalations().length).toBe(1)
+})
+
 test('outside tmux nothing is published', async ($, on) => {
   const runs = baseStubs(on)
   on('turn.start', (_$: any, e: any) => ({ turnId: e.turnId }))
@@ -3367,7 +3386,7 @@ test('/fork opens a pane running the fork instead of the built-in background age
   expect(r.context[0]).toContain('do not take it up here')
   const call = runs.filter((a) => String(a[1] ?? '').endsWith('cc_fork.py')).at(-1)!
   expect(call.slice(2, 6)).toEqual(['--session-id', 'sid-1', '--cwd', '/work'])
-  const file = call[call.indexOf('--prompt-file') + 1]
+  const file = call[call.indexOf('--prompt-file') + 1]!
   expect(written[file]).toBe('try the other parser')
   // No directive: the fork opens at its prompt box, with no prompt file.
   const bare = await run('')
