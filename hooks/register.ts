@@ -88,6 +88,7 @@ import { PROCEED_MAX, PROCEED_POLICY, PROCEED_REPLY, closingAsk } from './lib/pr
 import { noteText, sentDigests, userTexts, type NoteBlock } from './lib/notes'
 import { ASKS_DIR, askedProperly, endsAsking } from './lib/headsup'
 import { OUTBOX_TOOL, blockedEntry, editPrompt, isOutbox, outboxOutput, parseStage, sendPrompt, sentBy, type OutboxOutput } from './lib/outbox'
+import { DATA_TOOL, dataTable, parseDataAsk } from './lib/data'
 import { SELF_CHECK_PROMPT, STATUS_DIR, STATUS_TOOL, parseStatus, selfCheckDue, stampTurn, workerOf } from './lib/status'
 import { coordCommand, coordGodEnded, coordIdle, coordParts, coordRecheck, coordReviewRefresh, coordStart, coordTool, inboxLocked, isCoordTool } from './coord'
 
@@ -3867,19 +3868,26 @@ async function loadUsage($: any) {
       const q = await $.process.run(['ccproxy', 'status', '--offline', '--json'], { timeoutMs: 8000 })
       await update($, usageA, (s) => ({ ...s, quota: q.exitCode === 0 ? parseQuota(q.stdout) : s.quota }))
     })().catch(() => undefined)
-    let r = await $.process.run(['ccproxy', 'usage', '--session', sid, '--json', '--bucket', win.bucket, '--buckets', String(win.buckets)], { timeoutMs: 8000 })
-    // `--bucket session` is ccproxy PR #265; an older one rejects it as a duration.
-    const noSession = win.bucket === 'session' && r.exitCode !== 0 && /--bucket/.test(r.stderr)
-    if (noSession) r = await $.process.run(['ccproxy', 'usage', '--session', sid, '--json', '--bucket', '30m', '--buckets', '12'], { timeoutMs: 8000 })
-    const u = r.exitCode === 0 ? parseUsage(r.stdout) : undefined
-    if (u && noSession) $.ui.toast('ccproxy is too old for the whole-session trend: showing 6h')
-    // An older ccproxy prints its whole help for an unknown command.
-    const tooOld = r.exitCode !== 0 && /Claude Code multi-account proxy/.test(r.stdout + r.stderr)
-    const note = u ? undefined : tooOld ? 'ccproxy is too old for usage: install a newer ccproxy' : r.exitCode !== 0 ? 'ccproxy usage failed: ' + clip(r.stderr.trim(), 120) : 'No requests through ccproxy yet.'
+    const { usage: u, note, fellBack } = await fetchUsage($, win)
+    if (u && fellBack) $.ui.toast('ccproxy is too old for the whole-session trend: showing 6h')
     await update($, usageA, (s) => ({ ...s, usage: u && u.requests > 0 ? u : undefined, note: u && u.requests > 0 ? undefined : note }))
   } catch {
     await update($, usageA, (s) => ({ ...s, note: 'ccproxy not found' }))
   }
+}
+
+// This session's usage from ccproxy over one window: the Usage tab's read
+// and the data tool's. Throws when ccproxy is not installed.
+async function fetchUsage($: any, win: { bucket: string; buckets: number }): Promise<{ usage?: Usage; note?: string; fellBack: boolean }> {
+  let r = await $.process.run(['ccproxy', 'usage', '--session', sid, '--json', '--bucket', win.bucket, '--buckets', String(win.buckets)], { timeoutMs: 8000 })
+  // `--bucket session` is ccproxy PR #265; an older one rejects it as a duration.
+  const fellBack = win.bucket === 'session' && r.exitCode !== 0 && /--bucket/.test(r.stderr)
+  if (fellBack) r = await $.process.run(['ccproxy', 'usage', '--session', sid, '--json', '--bucket', '30m', '--buckets', '12'], { timeoutMs: 8000 })
+  const usage = r.exitCode === 0 ? parseUsage(r.stdout) : undefined
+  // An older ccproxy prints its whole help for an unknown command.
+  const tooOld = r.exitCode !== 0 && /Claude Code multi-account proxy/.test(r.stdout + r.stderr)
+  const note = usage ? undefined : tooOld ? 'ccproxy is too old for usage: install a newer ccproxy' : r.exitCode !== 0 ? 'ccproxy usage failed: ' + clip(r.stderr.trim(), 120) : 'No requests through ccproxy yet.'
+  return { usage, note, fellBack }
 }
 
 async function stopWeb($: any) {
@@ -3956,6 +3964,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
     sid = await $.session.id()
     void statusWorker($)
     void registerOutbox($)
+    void registerData($)
     // The office reads this instead of capturing the pane (session.compact
     // below); a pane where it is unset runs an older cc-mods.
     if (pane) void publish($, undefined, null, { '@cc_pane_compacting': '0' }).catch(() => {})
@@ -4163,6 +4172,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
     sid = await $.session.id()
     void statusWorker($)
     void registerOutbox($)
+    void registerData($)
     if (typeof e.transcript_path === 'string') transcript = e.transcript_path
     const saved = dropUnsourcedTickets(((await $.store.get(K.outputs(sid))) ?? []) as Output[])
     if (saved.length) await update($, outputsA, (cur) => (cur.length ? cur : saved))
@@ -5032,6 +5042,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
   on('tool.call', { tool: /^mcp__cc-mods__status$/ }, async ($: any, e: any) => statusCall($, e))
   // Messages staged for the person's ok (lib/outbox.ts), registered by registerOutbox.
   on('tool.call', { tool: /^mcp__cc-mods__outbox$/ }, async ($: any, e: any) => outboxCall($, e))
+  on('tool.call', { tool: /^mcp__cc-mods__data$/ }, async ($: any, e: any) => dataCall($, e))
 
   on('tool.call', { tool: /coord_(roster|route|spawn|send|answer|close|review)$/ }, async ($: any, e: any, next: any) => (isCoordTool(e.tool) ? coordTool($, e.tool, e) : next(e)))
 
@@ -6162,6 +6173,41 @@ async function registerOutbox($: any) {
   } catch (err) {
     $.ui.log('outbox: could not register the tool: ' + String(err))
   }
+}
+
+// ---- data: this session's numbers as tables for easel (lib/data.ts) --------
+
+// Not deferred: the model pairs it with mcp__easel__chart only when it sees
+// it in its list, and the pairing is the point of the tool.
+let dataTool = false
+async function registerData($: any) {
+  if (dataTool || !interactive) return
+  try {
+    await $.tool.register({ ...DATA_TOOL, isDeferred: false })
+    dataTool = true
+  } catch (err) {
+    $.ui.log('data: could not register the tool: ' + String(err))
+  }
+}
+
+// The usage datasets read ccproxy afresh over the window asked, not the
+// Usage tab's atom, which holds whichever window the person last picked.
+async function dataCall($: any, e: any): Promise<{ result: string } | { deny: string }> {
+  const ask = parseDataAsk(e)
+  if (typeof ask === 'string') return { deny: 'data: ' + ask }
+  const us = (await read($, usageA)) as { usage?: Usage; quota: Quota[]; jev?: JevUsage }
+  let usage: Usage | undefined
+  let note: string | undefined
+  if (ask.dataset.startsWith('usage')) {
+    try {
+      ;({ usage, note } = await fetchUsage($, USAGE_WINDOWS[ask.window]))
+    } catch {
+      note = 'ccproxy not found'
+    }
+  }
+  const t = dataTable(ask, { usage, quota: us.quota, jev: us.jev, agents: (await read($, agentsA)) as AgentNode[], turns: (await read($, turnsA)) as TurnRecord[], now: Date.now() })
+  if (typeof t === 'string') return { result: 'data ' + ask.dataset + ': ' + (note && !usage ? note : t) }
+  return { result: t.csv }
 }
 
 async function setOutputs($: any, f: (xs: Output[]) => Output[]) {
