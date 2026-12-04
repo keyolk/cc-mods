@@ -478,20 +478,41 @@ export function splitPlan(width: number, height: number): Split | undefined {
   return fit && { dir: fit.dir, size: fit.size }
 }
 
+// The worker's shell (see workerArgv). Positional: model, effort, session
+// id, name, prompt file, then the --add-dir flags.
+const CCO_CONFIG_DIR_PY = 'import json,os;print(json.load(open(os.path.expanduser("~/.cco/config.json"))).get("claude_config_dir") or "")'
+export const WORKER_SH = [
+  'm=$1 e=$2 s=$3 n=$4 p=$5; shift 5',
+  `x='"crossSessionInbound":"accept"' d=`,
+  `if command -v cco >/dev/null 2>&1; then d=$(python3 -I -c '${CCO_CONFIG_DIR_PY}' 2>/dev/null); fi`,
+  `if [ -n "$d" ]; then export CLAUDE_CONFIG_DIR="$d"; set -- claude "$@"; st="{$x,\\"enabledPlugins\\":{\\"cco@claude-code-plugin\\":true}}"`,
+  `elif command -v cco >/dev/null 2>&1; then set -- claude "$@"; st="{$x}"`,
+  `elif command -v ccproxy >/dev/null 2>&1; then set -- ccproxy claude --intercept=mitm -- "$@"; st="{$x}"`,
+  `else set -- claude "$@"; st="{$x}"; fi`,
+  'exec "$@" --settings "$st" --model "$m" --effort "$e" --permission-mode auto --disallowedTools AskUserQuestion --session-id "$s" -n "$n" "$(cat "$p")"',
+].join('\n')
+
 export function workerArgv(o: { target: string; split?: Split; slug: string; cwd: string; model: string; effort: string; sid: string; promptFile: string; addDirs?: readonly string[] }): string[] {
   // The prompt is read from its file by the shell in the new pane, so a
   // long brief never rides on tmux's command line. The add-dirs come after
   // it as `--add-dir=<dir>`, put first on claude's line: --add-dir takes
   // several values, and in its spaced form the prompt after it would be read
   // as one more directory.
-  // Through ccproxy when it is installed, as the person's own `claude` (a
-  // fish function) is: a bare `exec claude` from sh skipped it, so every
-  // worker ran on the person's account directly and hit its session limit
-  // (2026-11-10). Without ccproxy, claude itself. crossSessionInbound
+  // Started the way the person's own `claude` starts (a fish function a
+  // bare `exec claude` from sh skips): a worker run on the person's account
+  // directly hit its session limit (2026-11-10). With cco, that is ccoc:
+  // CLAUDE_CONFIG_DIR set to cco's claude_config_dir and the cco plugin on.
+  // Through ccproxy instead, the worker ran on ~/.claude's settings and
+  // ccproxy's account pool, apart from every other session (2026-12-04, its
+  // pool at the weekly limit while cco had room). In a warren workspace cco
+  // has no claude_config_dir: plain claude already goes through it. ccoc's
+  // own flags are not taken whole: its --dangerously-skip-permissions and
+  // --settings would fight the worker's --permission-mode and --settings, so
+  // the plugin goes into the worker's one --settings. crossSessionInbound
   // accept: the coordinator runs in another permission mode, and a peer
   // message from a session of another mode class is held for the person's
   // approval in the worker's pane (seen 2026-11-10), so coord_send stalled.
-  const cmd = 'm=$1 e=$2 s=$3 n=$4 p=$5; shift 5; if command -v ccproxy >/dev/null 2>&1; then set -- ccproxy claude --intercept=mitm -- "$@"; else set -- claude "$@"; fi; exec "$@" --settings "{\\"crossSessionInbound\\":\\"accept\\"}" --model "$m" --effort "$e" --permission-mode auto --disallowedTools AskUserQuestion --session-id "$s" -n "$n" "$(cat "$p")"'
+  const cmd = WORKER_SH
   const dirs = (o.addDirs ?? []).map((d) => '--add-dir=' + d)
   const run = ['-c', o.cwd, 'sh', '-c', cmd, 'worker', modelAlias(o.model), o.effort, o.sid, o.slug, o.promptFile, ...dirs]
   // -d: the person's keyboard stays where it is. `target` is the

@@ -502,6 +502,38 @@ test('coord: a worker spawned with add_dirs runs claude --add-dir=<dir>, never s
   expect(spawnRefusal(on(), { ...req, addDirs: '/not/a/list' })).toContain('add_dirs')
 })
 
+test('coord: with cco a worker starts as ccoc does: its config dir and the cco plugin, one --settings', () => {
+  // Live 2026-12-04: workers went through ccproxy on ~/.claude's settings and
+  // ccproxy's account pool (at its weekly limit) while every other session
+  // ran on cco, and the roster never saw them in ~/.claude-cco/sessions.
+  const bun = (globalThis as any).Bun
+  if (!bun) return
+  const argv = workerArgv({ target: 'main:', slug: 'b', cwd: '/r/b', model: 'opus', effort: 'high', sid: 'u-3', promptFile: '/r/b/prompt.txt' })
+  const script = argv[13]!.replace('exec "$@"', 'printf "%s\\n" "${CLAUDE_CONFIG_DIR:-none}" "$@"').replace('"$(cat "$p")"', '"<$p>"')
+  const tail = (settings: string) => ['--settings', settings, '--model', 'opus', '--effort', 'high', '--permission-mode', 'auto', '--disallowedTools', 'AskUserQuestion', '--session-id', 'u-3', '-n', 'b', '</r/b/prompt.txt>']
+  const plain = '{"crossSessionInbound":"accept"}'
+  const dir = bun.spawnSync(['mktemp', '-d']).stdout.toString().trim()
+  const stub = (name: string) => bun.spawnSync(['sh', '-c', 'mkdir -p "$1/bin" && printf "#!/bin/sh\\n" > "$1/bin/$2" && chmod +x "$1/bin/$2"', 'x', dir, name])
+  const run = (home: string) => bun.spawnSync(['sh', '-c', script, ...argv.slice(14)], { env: { PATH: dir + '/bin:/usr/bin:/bin', HOME: home } }).stdout.toString().trim().split('\n')
+  try {
+    stub('cco')
+    stub('ccproxy')
+    // The laptop: cco has a claude_config_dir. ccproxy installed too, unused.
+    bun.spawnSync(['sh', '-c', 'mkdir -p "$1/home/.cco" && printf \'{"claude_config_dir": "/cfg/cco"}\' > "$1/home/.cco/config.json"', 'x', dir])
+    expect(run(dir + '/home')).toEqual(['/cfg/cco', 'claude', ...tail('{"crossSessionInbound":"accept","enabledPlugins":{"cco@claude-code-plugin":true}}')])
+    // A warren workspace: cco without a claude_config_dir. Plain claude.
+    bun.spawnSync(['sh', '-c', 'printf "{}" > "$1/home/.cco/config.json"', 'x', dir])
+    expect(run(dir + '/home')).toEqual(['none', 'claude', ...tail(plain)])
+    // No readable cco config: the same.
+    expect(run(dir + '/nohome')).toEqual(['none', 'claude', ...tail(plain)])
+    // No cco on PATH: ccproxy, as before.
+    bun.spawnSync(['rm', '-f', dir + '/bin/cco'])
+    expect(run(dir + '/home')).toEqual(['none', 'ccproxy', 'claude', '--intercept=mitm', '--', ...tail(plain)])
+  } finally {
+    bun.spawnSync(['rm', '-rf', dir])
+  }
+})
+
 test('asks: a call is named by its tool and target; a dialog is matched to its call', () => {
   expect(askLabel('Read', { file_path: '/Users/g/worktrees/briefs/b/bin/brief.py' }, '/Users/g')).toBe('Read ~/worktrees/briefs/b/bin/brief.py')
   expect(askLabel('Bash', { command: 'git push\torigin\n main' })).toBe('Bash git push origin main')

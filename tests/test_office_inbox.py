@@ -63,6 +63,17 @@ class RegistryTest(Home):
         self.assertIsNone(registry.leading_json('{"a": '))
         self.assertIsNone(registry.leading_json(""))
 
+    def test_sessions_under_the_cco_config_dir_are_alive_too(self):
+        # 2026-12-04: ccoc sessions register in ~/.claude-cco/sessions, and
+        # the office called 18 of 22 live sessions gone.
+        office._registry.update(at=0.0, by={}, alive=set(), read=False)
+        self.register(os.getpid(), json.dumps({"pid": os.getpid(), "sessionId": S1, "name": "plain-one"}))
+        cco = pathlib.Path(self.home.name, ".claude-cco", "sessions")
+        cco.mkdir(parents=True)
+        (cco / f"{os.getppid()}.json").write_text(json.dumps({"pid": os.getppid(), "sessionId": S2, "name": "cco-one"}))
+        self.assertEqual(office.alive_sessions(), {S1, S2})
+        self.assertEqual(office.registry()["cco-one"]["sid"], S2)
+
     def test_one_torn_file_hides_neither_itself_nor_the_others(self):
         office._registry.update(at=0.0, by={}, alive=set(), read=False)
         self.register(os.getpid(), torn({"pid": os.getpid(), "sessionId": S1, "name": "torn-one"}))
