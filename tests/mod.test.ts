@@ -3368,7 +3368,7 @@ test('/fork opens a pane running the fork instead of the built-in background age
   const call = runs.filter((a) => String(a[1] ?? '').endsWith('cc_fork.py')).at(-1)!
   expect(call.slice(2, 6)).toEqual(['--session-id', 'sid-1', '--cwd', '/work'])
   const file = call[call.indexOf('--prompt-file') + 1]
-  expect(written[file]).toBe('try the other parser')
+  expect(written[file!]).toBe('try the other parser')
   // No directive: the fork opens at its prompt box, with no prompt file.
   const bare = await run('')
   expect(bare.text).toBe('Forked this conversation into pane %77.')
@@ -3850,7 +3850,9 @@ test('coordinator: /coord on registers the tools; a spawn reads its arguments of
   await $.session.start({ surface: null, isInteractive: true, cwd: '/work' })
   const cmd = (args: string) => ({ command: 'coord', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } }) as any
   await $.command.run(cmd('on'))
-  expect(registered.filter((n) => n !== 'outbox')).toEqual(['coord_roster', 'coord_route', 'coord_spawn', 'coord_send', 'coord_answer', 'coord_close', 'coord_review'])
+  // outbox and data register at session start, in every interactive session.
+  expect(registered).toContain('data')
+  expect(registered.filter((n) => n !== 'outbox' && n !== 'data')).toEqual(['coord_roster', 'coord_route', 'coord_spawn', 'coord_send', 'coord_answer', 'coord_close', 'coord_review'])
   const call = (input: Record<string, unknown>) => $.tool.call({ tool: 'mcp__cc-mods__coord_spawn', ...input } as any).catch((err: unknown) => ({ error: String(err) }))
   const over: any = await call({ slug: 'tmc-x', model: 'sonnet', effort: 'max', brief: 'b', repo_dir: '/src/tmc' })
   expect(JSON.stringify(over)).toContain('above the limit high')

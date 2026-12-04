@@ -129,6 +129,33 @@ export function sparkline(values: readonly number[]): string {
   return values.map((v) => (v <= 0 ? ' ' : BARS[Math.min(BARS.length - 1, Math.floor((v / max) * (BARS.length - 1)))]!)).join('')
 }
 
+// Columns `height` rows tall, top row first, one cell per bucket, in eighths
+// of a row: what a one-row sparkline flattens (seven levels) reads at 8×height
+// levels. An empty bucket stays blank on every row, as in sparkline; a busy
+// one at least shows ▁ on the bottom row, so a small bucket is not a gap.
+export function columns(values: readonly number[], height = 3): string[] {
+  const max = Math.max(0, ...values)
+  const eighths = values.map((v) => (v <= 0 || max === 0 ? 0 : Math.max(1, Math.round((v / max) * height * 8))))
+  return Array.from({ length: height }, (_, r) => eighths.map((e) => {
+    const fill = Math.min(8, e - (height - 1 - r) * 8)
+    return fill <= 0 ? ' ' : BARS[fill - 1]!
+  }).join(''))
+}
+
+// What a chart says in words, as easel's answer does: the peak and when, the
+// latest bucket, the mean over the window, and the total.
+export function trendSummary(values: readonly number[], starts: readonly number[], fmt: (n: number) => string, clock: (ms: number) => string): { peak: string; last: string; total: string } {
+  if (!values.length) return { peak: '', last: '', total: '' }
+  let at = 0
+  values.forEach((v, i) => { if (v > values[at]!) at = i })
+  const sum = values.reduce((x, y) => x + y, 0)
+  return {
+    peak: 'max ' + fmt(values[at]!) + (starts[at] !== undefined ? ' at ' + clock(starts[at]! * 1000) : ''),
+    last: 'last ' + fmt(values[values.length - 1]!) + ' · mean ' + fmt(Math.round(sum / values.length)),
+    total: 'total ' + fmt(sum),
+  }
+}
+
 // claude-opus-5-5 → opus-5-5; a dated id keeps its family and version.
 export function shortModel(model: string | undefined): string {
   if (!model) return '?'

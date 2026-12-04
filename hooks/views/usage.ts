@@ -4,7 +4,7 @@
 // and output and request trends over a chosen window.
 
 import { kTokens, clip, ago, hhmm } from '../lib/text'
-import { accountStrip, bar, cacheHit, effortMix, hookName, modelStrip, seriesBy, share, shortModel, span, sparkline, until, usd, type JevUsage, type Quota, type Usage } from '../lib/usage'
+import { accountStrip, bar, cacheHit, columns, effortMix, hookName, modelStrip, seriesBy, share, shortModel, span, sparkline, trendSummary, until, usd, type JevUsage, type Quota, type Usage } from '../lib/usage'
 import { C, section, type Els, type Node } from './common'
 
 export type UsageWindow = '1h' | '6h' | 'session'
@@ -161,8 +161,18 @@ export function renderUsage(els: Els, v: UsageView): Node {
     const line = (label: string, values: number[], color: string, total: (xs: number[]) => string) =>
       Box({ flexDirection: 'row', children: [Box({ width: 10, children: [muted(label)] }), Text({ color, children: [sparkline(values)] }), muted('  ' + total(values))] })
     const tok = (xs: number[]) => 'peak ' + kTokens(Math.max(0, ...xs)) + ' · total ' + kTokens(xs.reduce((x, y) => x + y, 0))
-    rows.push(line('output', u.trend.map((b) => b.output), C.accent, tok))
-    rows.push(line('requests', u.trend.map((b) => b.requests), C.merged, (xs) => 'peak ' + Math.max(0, ...xs) + ' · total ' + xs.reduce((x, y) => x + y, 0)))
+    // The two lines a person reads first get three rows and easel's words
+    // beside them (when the peak was, the latest, the mean); the rest stay
+    // one-row sparklines so the section fits the pane.
+    const starts = u.trend.map((b) => b.start)
+    const tall = (label: string, values: number[], color: string, fmt: (n: number) => string) => {
+      const said = trendSummary(values, starts, fmt, hhmm)
+      columns(values, 3).forEach((col, i) =>
+        rows.push(Box({ flexDirection: 'row', children: [Box({ width: 10, flexShrink: 0, children: [muted(i === 0 ? label : '')] }), Text({ color, children: [col] }), muted('  ' + [said.peak, said.last, said.total][i])] })),
+      )
+    }
+    tall('output', u.trend.map((b) => b.output), C.accent, kTokens)
+    tall('requests', u.trend.map((b) => b.requests), C.merged, String)
     // Cache columns come from ccproxy with PR #265; an older one leaves them out.
     if (u.trend.some((b) => b.cache_read !== undefined)) {
       rows.push(line('cache rd', u.trend.map((b) => b.cache_read ?? 0), C.muted, tok))
