@@ -5200,6 +5200,31 @@ export function register(on: any, options: Record<string, unknown> = {}) {
     return {}
   })
 
+  // The built-in /fork starts a background agent the person cannot type to.
+  // In tmux it opens a pane beside this one (below when this pane is too
+  // narrow to halve), running `claude --resume <sid> --fork-session
+  // [directive]`: the same conversation, its own session, in view
+  // (cc_fork.py, shared with the fork offer). A built-in's name cannot be
+  // registered, but its run can be answered. Outside tmux, the built-in runs.
+  on('command.run', { command: 'fork' }, async ($: any, e: any, next: any) => {
+    if (!isPaneId(pane) || !sid) return next(e)
+    const directive = String(e.args ?? '').trim()
+    const argv = ['python3', home + HOME_HOOKS + 'cc_fork.py', '--session-id', sid, ...(cwd ? ['--cwd', cwd] : [])]
+    if (directive) {
+      const file = home + '/.claude/state/fork/command-' + sid + '-' + Date.now() + '.txt'
+      await $.fs.write(file, directive)
+      argv.push('--prompt-file', file)
+    }
+    const r = await $.process.run(argv, { env: { CLAUDE_CODE_SESSION_ID: sid, TMUX_PANE: pane ?? '' }, timeoutMs: 15000 })
+    const forked = String(r.stdout ?? '').trim()
+    if (r.exitCode !== 0 || !isPaneId(forked)) return { text: 'fork failed: ' + (clip(String(r.stderr ?? '').trim(), 200) || 'cc_fork.py exited ' + r.exitCode), isTextDisplayOnly: true }
+    const what = directive ? '"' + clip(directive, 80) + '"' : 'this conversation'
+    return {
+      text: 'Forked ' + what + ' into pane ' + forked + '.',
+      context: [directive ? 'The person forked this conversation into tmux pane ' + forked + ' to work on: ' + directive + '. That work goes on there; do not take it up here.' : 'The person forked this conversation into tmux pane ' + forked + '.'],
+    }
+  })
+
   on('command.run', { command: 'whoami' }, async ($: any) => {
     await shareSession($)
     return {}

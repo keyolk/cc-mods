@@ -3346,6 +3346,56 @@ test('a fork taken while the prompt still runs stops it here and moves it; taken
   await ui.unmount()
 })
 
+test('/fork opens a pane running the fork instead of the built-in background agent', async ($, on) => {
+  const written: Record<string, string> = {}
+  let forked = '%77\n'
+  const runs = baseStubs(on, { written, pane: '%42', run: (argv) => (String(argv[1] ?? '').endsWith('cc_fork.py') ? { code: 0, out: forked } : undefined) })
+  let builtin = 0
+  on('command.run', { command: 'fork' }, () => {
+    builtin++
+    return { text: 'background agent started' }
+  })
+  on('store.keys', () => ({ value: [] }))
+  on('ui.panes', () => ({ value: [] }) as any)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as any)
+  mock.clock(on)
+  await $.session.start({ surface: null, isInteractive: true, cwd: '/work' })
+  const run = (args: string) => $.command.run({ command: 'fork', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 160 } } as any) as Promise<any>
+  const r = await run('  try the other parser  ')
+  expect(builtin).toBe(0)
+  expect(r.text).toBe('Forked "try the other parser" into pane %77.')
+  expect(r.context[0]).toContain('do not take it up here')
+  const call = runs.filter((a) => String(a[1] ?? '').endsWith('cc_fork.py')).at(-1)!
+  expect(call.slice(2, 6)).toEqual(['--session-id', 'sid-1', '--cwd', '/work'])
+  const file = call[call.indexOf('--prompt-file') + 1]
+  expect(written[file]).toBe('try the other parser')
+  // No directive: the fork opens at its prompt box, with no prompt file.
+  const bare = await run('')
+  expect(bare.text).toBe('Forked this conversation into pane %77.')
+  expect(runs.filter((a) => String(a[1] ?? '').endsWith('cc_fork.py')).at(-1)).not.toContain('--prompt-file')
+  // A failed split says so and starts nothing in the background.
+  forked = ''
+  const bad = await run('x')
+  expect(bad.text).toMatch(/^fork failed/)
+  expect(builtin).toBe(0)
+})
+
+test('/fork outside tmux is the built-in', async ($, on) => {
+  baseStubs(on, {})
+  let builtin = 0
+  on('command.run', { command: 'fork' }, () => {
+    builtin++
+    return { text: 'background agent started' }
+  })
+  on('store.keys', () => ({ value: [] }))
+  on('ui.panes', () => ({ value: [] }) as any)
+  mock.clock(on)
+  await $.session.start({ surface: null, isInteractive: true, cwd: '/work' })
+  const r: any = await $.command.run({ command: 'fork', args: 'x', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 160 } } as any)
+  expect(builtin).toBe(1)
+  expect(r.text).toBe('background agent started')
+})
+
 test('the Web tab go field opens a picker of this session URLs; typing narrows it, a press opens one', { options: { browserEmbed: true } } as any, async ($, on) => {
   baseStubs(on, { pane: '%42' })
   on('ui.focus', { plugin: '*' } as any, () => ({ value: {} }) as any)
