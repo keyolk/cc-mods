@@ -25,7 +25,8 @@ export const DATA_TOOL = {
     'quota (each account\'s quota windows, percent left), jev (the hooks\' Jev calls and cost per hour, last 24h), ' +
     'agents (this session\'s subagents and background tasks: seconds, tokens, tool calls), turns (each request: seconds and tool calls). ' +
     'window, for the usage datasets: 1h (5m buckets), 6h (30m buckets) or session (the whole session, the default). ' +
-    'Times are local, written without a zone. Use it when the person asks how this session used tokens, accounts, models, agents or time, or for a chart of any of them.',
+    'Times are local, written without a zone. Only usage and jev come in even time steps, so only they suit form columns; agents and turns are events at uneven times: chart them as bars over agent or prompt, or as a line. ' +
+    'Use it when the person asks how this session used tokens, accounts, models, agents or time, or for a chart of any of them.',
   inputSchema: {
     type: 'object',
     properties: {
