@@ -264,6 +264,26 @@ test('/policy changes only from the person, through the CLI with the session id'
   expect(call?.slice(-4)).toEqual(['allow', 'gh_merge', '--repo', 'acme/infra-k8s'])
 })
 
+// After /clear the engine's session.id can still name the old session; the
+// harness guards judge by the hook payload's session_id, so /policy must write
+// there (2026-12-05: /god after /clear granted the pre-clear id, merge stayed blocked).
+for (const via of ['SessionStart', 'UserPromptSubmit'] as const) {
+  test(`/policy after /clear writes under the hook payload's session id (${via})`, async ($, on) => {
+    const envs: (string | undefined)[] = []
+    baseStubs(on, { seen: (e) => { if (String(e.argv?.[1] ?? '').endsWith('session_policy.py') && e.argv?.[2] === 'allow') envs.push(e.init?.env?.CLAUDE_CODE_SESSION_ID) } })
+    on('store.keys', () => ({ value: [] }))
+    on('session.messages', () => ({ value: [] }))
+    on('classic.SessionStart', () => ({}) as any)
+    on('classic.UserPromptSubmit', () => ({}) as any)
+    await $.session.start({ surface: null, isInteractive: false, cwd: '/work' })
+    const payload = { session_id: 'sid-2', transcript_path: '', cwd: '/work' }
+    if (via === 'SessionStart') await $.classic.SessionStart({ ...payload, hook_event_name: 'SessionStart', source: 'clear' } as any)
+    else await $.classic.UserPromptSubmit({ ...payload, hook_event_name: 'UserPromptSubmit', prompt: 'go on' } as any)
+    await $.command.run({ command: 'policy', args: 'allow merge', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
+    expect(envs).toEqual(['sid-2'])
+  })
+}
+
 test('a turn publishes working, then the classified attention, on this pane only', async ($, on) => {
   const runs = baseStubs(on, { pane: '%42' })
   on('turn.start', (_$: any, e: any) => ({ turnId: e.turnId }))

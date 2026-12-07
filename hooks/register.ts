@@ -1077,6 +1077,26 @@ async function loadPolicy($: any) {
   return p
 }
 
+// The session id a classic hook payload carries. The harness guards judge by
+// that id (hook_daemon sets CLAUDE_CODE_SESSION_ID from it), so it wins over
+// $.session.id(). On 2026-12-05, after /clear, this mod kept the pre-clear id:
+// /god wrote its grant under the old id and gh_merge stayed blocked for the
+// session the guards saw (agent-harness.md D11).
+function payloadSid(e: any): string {
+  return typeof e?.session_id === 'string' ? e.session_id : ''
+}
+
+// Switch this module to session `id`: what /clear, resume and fork need, and
+// what a prompt that names a session id this module missed needs.
+async function adoptSession($: any, id: string) {
+  sid = id
+  void statusWorker($)
+  void registerOutbox($)
+  const saved = dropUnsourcedTickets(((await $.store.get(K.outputs(sid))) ?? []) as Output[])
+  if (saved.length) await update($, outputsA, (cur) => (cur.length ? cur : saved))
+  await loadPolicy($)
+}
+
 // `sessionId`: another session's policy (a coordinator's worker, written
 // before the worker starts); this session's otherwise.
 async function runPolicy($: any, argv: string[], sessionId = sid): Promise<{ ok: boolean; out: string }> {
@@ -4160,13 +4180,8 @@ export function register(on: any, options: Record<string, unknown> = {}) {
 
   on('classic.SessionStart', { source: ['clear', 'resume', 'fork'] }, async ($: any, e: any, next: any) => {
     // /clear and friends reset $.state and change the session id.
-    sid = await $.session.id()
-    void statusWorker($)
-    void registerOutbox($)
+    await adoptSession($, payloadSid(e) || (await $.session.id()))
     if (typeof e.transcript_path === 'string') transcript = e.transcript_path
-    const saved = dropUnsourcedTickets(((await $.store.get(K.outputs(sid))) ?? []) as Output[])
-    if (saved.length) await update($, outputsA, (cur) => (cur.length ? cur : saved))
-    await loadPolicy($)
     // A resumed or forked process cannot hold the old one's background tasks.
     if (e.source !== 'clear') void backfillSession($, false)
     return next(e)
@@ -6119,10 +6134,14 @@ export function register(on: any, options: Record<string, unknown> = {}) {
   })
 
   on('classic.UserPromptSubmit', async ($: any, e: any, next: any) => {
+    // A session id this mod missed (see payloadSid) is taken from the first
+    // prompt that carries it; adoptSession loads the policy too.
+    const s = payloadSid(e)
+    if (s && s !== sid) await adoptSession($, s)
     // The policy prompt for this same turn must observe an out-of-band grant.
     // Without the await, prompt.compose can race this read and tell Claude that
     // a grant is still blocked even though the CLI guard already allows it.
-    await loadPolicy($)
+    else await loadPolicy($)
     return next(e)
   })
 }
