@@ -49,6 +49,31 @@ export type Policy = {
   caps: Record<Cap, CapValue>
   explicit: Partial<Record<Cap, CapValue>>
   scopes: Partial<Record<Cap, string[]>>
+  baseScopes?: Partial<Record<Cap, string[]>>
+  expires?: Record<string, number>
+  godUntil?: number
+}
+
+export function policySnapshot(json: string): Policy | undefined {
+  try {
+    const data = JSON.parse(json)
+    if (!data?.policy || !data.effective || !data.scopes || !Array.isArray(data.temporary_allows)) return
+    const base = parsePolicy(JSON.stringify(data.policy))
+    const expires: Record<string, number> = {}
+    let godUntil: number | undefined
+    for (const grant of data.temporary_allows) {
+      if (grant.grant === 'god') godUntil = Math.max(godUntil ?? 0, grant.expires_at * 1000)
+      else expires[grant.capability + (grant.scope ? ' ' + grant.scope : '')] = grant.expires_at * 1000
+    }
+    const scopes: Policy['scopes'] = {}
+    for (const cap of CAPS) {
+      if (Array.isArray(data.scopes[cap]) && data.scopes[cap].length) scopes[cap] = data.scopes[cap]
+    }
+    return { ...base, caps: data.effective, baseScopes: base.scopes, scopes, expires, godUntil }
+  } catch {
+    // Older harness versions do not have the snapshot command.
+    return undefined
+  }
 }
 
 export function parsePolicy(json: string | undefined): Policy {
@@ -103,7 +128,7 @@ export function shortName(c: Cap): string {
 
 // argv for session_policy.py for a person's /policy arguments, or an error.
 // Accepted: show | mode <m> | clear | allow|block|inherit <cap> [scope] [ttl]
-export type PolicyCommand = { argv: string[]; ttlMs?: number; revert?: string[] } | { error: string }
+export type PolicyCommand = { argv: string[]; ttlMs?: number } | { error: string }
 
 export function parsePolicyArgs(args: string): PolicyCommand {
   const w = args.trim().split(/\s+/).filter(Boolean)
@@ -122,14 +147,19 @@ export function parsePolicyArgs(args: string): PolicyCommand {
     for (const x of [b, c]) {
       if (!x) continue
       const t = parseTtl(x)
-      if (t) ttlMs = t
-      else scope = x
+      if (t !== undefined) {
+        if (!t || !Number.isSafeInteger(t) || ttlMs !== undefined) return { error: 'invalid duration' }
+        ttlMs = t
+      } else {
+        if (scope !== undefined) return { error: 'expected one scope' }
+        scope = x
+      }
     }
+    if (w.length > 4) return { error: 'expected one scope and one duration' }
     const argv = [verb, cap]
     if (scope) argv.push(cap === 'gh_merge' ? '--repo' : '--scope', scope)
-    // A timed grant reverts to `inherit` for the same target when it expires.
-    const revert = ttlMs && verb === 'allow' ? (scope ? ['inherit', cap, cap === 'gh_merge' ? '--repo' : '--scope', scope] : ['inherit', cap]) : undefined
-    return { argv, ttlMs, revert }
+    if (ttlMs && verb !== 'allow') return { error: 'only allow accepts a duration' }
+    return { argv, ttlMs }
   }
   return { error: 'usage: /policy [show | mode <m> | clear | allow|block|inherit <cap> [scope] [15m]]' }
 }
@@ -163,8 +193,8 @@ export function parseTtl(s: string): number | undefined {
 const CMD_WRAP = String.raw`(?:(?:exec|env|command|nohup|nice|time|timeout|sudo|doas)\b(?:\s+(?:-{1,2}[\w-]+(?:=\S+|\s+(?!-)\S+)?|\d\S*|\w+=\S+))*\s+|\w+=\S+\s+)*`
 const CMD_LEAD = String.raw`(?:^|[;&|(\x60]|\b(?:bash|sh|zsh|fish)\s+-c\s+['"]?)\s*` + CMD_WRAP
 const CMD_POS = CMD_LEAD + String.raw`(?:python3?\s+)?\S*`
-const POLICY_RE = new RegExp(CMD_POS + String.raw`session_policy\.py\s+(?:allow|block|inherit|mode|clear)\b`, 'm')
-const SP_RE = new RegExp(CMD_LEAD + String.raw`(?:\S*\/)?sp(?:\s+--session(?:=|\s+)\S+)?\s+(?:allow|block|inherit|mode|clear)\b`, 'm')
+const POLICY_RE = new RegExp(CMD_POS + String.raw`session_policy\.py\s+(?:allow-for|allow|block|inherit|mode|clear)\b`, 'm')
+const SP_RE = new RegExp(CMD_LEAD + String.raw`(?:\S*\/)?sp(?:\s+--session(?:=|\s+)\S+)?\s+(?:allow-for|allow|block|inherit|mode|clear)\b`, 'm')
 const UNLOCK_RE = new RegExp(CMD_POS + String.raw`((?:secret_read|kubectl_prod|ecr_push)_unlock\.py)\b(?![^;&|\n]*--(?:status|revoke))`, 'm')
 const HEREDOC_RE = /^([^\n]*?)<<-?\s*['"]?(\w+)['"]?[^\n]*\n[\s\S]*?^\s*\2\s*$/gm
 

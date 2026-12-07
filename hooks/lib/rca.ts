@@ -64,7 +64,7 @@ export function restoreArgvs(p: Policy): string[][] {
     out.push(['mode', 'default'])
     for (const [cap, v] of Object.entries(p.explicit)) if (v) out.push([v, cap])
   }
-  for (const [cap, scopes] of Object.entries(p.scopes)) for (const sc of scopes ?? []) out.push(['allow', cap, cap === 'gh_merge' ? '--repo' : '--scope', sc])
+  for (const [cap, scopes] of Object.entries(p.baseScopes ?? p.scopes)) for (const sc of scopes ?? []) out.push(['allow', cap, cap === 'gh_merge' ? '--repo' : '--scope', sc])
   return out
 }
 
