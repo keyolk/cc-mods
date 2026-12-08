@@ -50,7 +50,7 @@ import { agentFlow, flowOf } from './lib/flow'
 import { HELD_PREFIX, firstLine, heldNotification, holdDeadline, isWrite, parseExpiry, parseMonitor, shouldRearm, splitLines, startedTaskId, turnMattered, watchInput, weigh, type MonitorState, type WatchInput, type Weight } from './lib/monitor'
 import { K, PANES, PANE_TITLES, paneKey, paneOf, type PaneId } from './lib/keys'
 import { BYPASS_DENY, SLACK_SENDS, heldDeny, noGrantText, officeBypass, officeTokenPath, parseRedeem, redeemRequest } from './lib/grant'
-import { CAPS, GOD_MAX_MS, godArgvs, godExtended, isGod, parseGodMinutes, slackDefaultTargets, isProdContext, parseChannelSearch, parseUserSearch, slackTargetKind, badge, hintsFromBlock, hintsFromCommand, isSelfGrant, parsePolicy, parsePolicyArgs, scopeHints, shortName, type Cap, type CapValue, type Policy, type ScopeHint } from './lib/policy'
+import { CAPS, godArgvs, godExtended, isGod, parseGodMinutes, slackDefaultTargets, isProdContext, parseChannelSearch, parseUserSearch, slackTargetKind, badge, hintsFromBlock, hintsFromCommand, isSelfGrant, parsePolicy, parsePolicyArgs, policySnapshot, scopeHints, shortName, type Cap, type CapValue, type Policy, type ScopeHint } from './lib/policy'
 import { ghAccountFor, ghAsAccount, ghAsAccountDeny, gitopsCommentsArgv, gitopsFromComments, graphqlQuery, needsAttention, parseGraphql, parsePrKey, repoFromGh, repoFromRemote, setIacWindows, type PrStatus } from './lib/prs'
 import { compareArgv, ghLogins, mergeDeny, mergeProblems, parseMerge, readMergeFacts, readOrder, REPO_LITERAL_HINT, validRepo, type MergeCall } from './lib/mergegate'
 import { parseWindows } from './lib/iac'
@@ -255,7 +255,7 @@ const quietFinal = new Map<string, string>() // answer head -> one-line outcome
 const shownEvents = new Set<string>()
 const eventKey = (taskId: string, event: string) => taskId + '\u0000' + event
 let preview: { id: string; p: Preview } | undefined
-const policyTimers = new Map<string, { expiresAt: number; revert: string[]; timer: { cancel: () => void } }>()
+let policyRefresh: { cancel: () => void } | undefined
 let sideSeq = 0
 // Session id the transcript was last replayed for, and the transcript file
 // the classic SessionStart named (lib/backfill.ts).
@@ -903,15 +903,14 @@ async function resolveSlackTarget($: any, s: string): Promise<{ id: string } | {
   }
 }
 
-// A /policy argv with its slack target resolved to an id (argv and revert).
-async function resolvePolicyArgv($: any, argv: string[], revert?: string[]): Promise<{ argv: string[]; revert?: string[] } | { error: string }> {
-  if (argv[1] !== 'slack_send') return { argv, revert }
+// Resolve the Slack label before sending the scope to the policy backend.
+async function resolvePolicyArgv($: any, argv: string[]): Promise<{ argv: string[] } | { error: string }> {
+  if (argv[1] !== 'slack_send') return { argv }
   const i = argv.indexOf('--scope')
-  if (i < 0 || !argv[i + 1]) return { argv, revert }
+  if (i < 0 || !argv[i + 1]) return { argv }
   const r = await resolveSlackTarget($, argv[i + 1]!)
   if ('error' in r) return r
-  const fix = (a?: string[]) => a?.map((x, j) => (j > 0 && a[j - 1] === '--scope' ? r.id : x))
-  return { argv: fix(argv)!, revert: fix(revert) }
+  return { argv: argv.map((x, j) => (j === i + 1 ? r.id : x)) }
 }
 
 // Slack ids -> what to call them on the Policy tab.
@@ -1068,8 +1067,21 @@ async function contextNotes($: any) {
 }
 
 async function loadPolicy($: any) {
-  const text = sid ? await readText($, home + '/.claude/state/session_policy/' + sid + '.json') : undefined
-  const p = parsePolicy(text)
+  const r = await runPolicy($, ['snapshot'])
+  const state = r.ok ? policySnapshot(r.out) : undefined
+  const p = state ?? parsePolicy(sid ? await readText($, home + '/.claude/state/session_policy/' + sid + '.json') : undefined)
+  // Refresh the view when a lease expires even though the backend need not
+  // write a policy file at that instant.
+  policyRefresh?.cancel()
+  const expiresAt = Math.min(p.godUntil ?? Infinity, ...Object.values(p.expires ?? {}))
+  if (Number.isFinite(expiresAt)) {
+    const wait = Math.min(2 ** 31 - 1, Math.max(1, expiresAt - Date.now()))
+    policyRefresh = $.clock.after(wait, async () => { await loadPolicy($) })
+  }
+  if (state && !god?.coord) {
+    if (p.godUntil) god = { until: p.godUntil, before: god?.before ?? p, backend: true }
+    else if (god?.backend) god = undefined
+  }
   await update($, policyA, () => p)
   void resumeUnblocked($, p)
   const unlocked = p.caps.gh_merge === 'allow' || p.caps.prod_eks_write === 'allow' || p.caps.tmux_window_escape === 'allow' || Object.keys(p.scopes).length > 0
@@ -1101,67 +1113,75 @@ async function adoptSession($: any, id: string) {
 // before the worker starts); this session's otherwise.
 async function runPolicy($: any, argv: string[], sessionId = sid): Promise<{ ok: boolean; out: string }> {
   try {
+    home ||= (await $.env.get('HOME')) ?? ''
+    sid ||= (await $.session.id()) ?? ''
+    sessionId ||= sid
+    if (!home || !sessionId) return { ok: false, out: 'session identity is unavailable' }
     const r = await $.process.run(['python3', home + HOME_HOOKS + 'session_policy.py', ...argv], {
       env: { CLAUDE_CODE_SESSION_ID: sessionId },
       timeoutMs: 8000,
     })
-    return { ok: r.exitCode === 0, out: (r.stdout || r.stderr).trim() }
+    return { ok: r.exitCode === 0, out: (r.exitCode === 0 ? r.stdout : r.stderr || r.stdout).trim() }
   } catch (err) {
     return { ok: false, out: String(err) }
   }
 }
 
-async function applyPolicy($: any, argv: string[], ttlMs?: number, revert?: string[]) {
-  const r = await runPolicy($, argv)
-  if (r.ok && ttlMs && revert) {
-    const label = argv.slice(1).join(' ')
-    policyTimers.get(label)?.timer.cancel()
-    const timer = $.clock.after(ttlMs, async () => {
-      policyTimers.delete(label)
-      await runPolicy($, revert)
-      await loadPolicy($)
-      $.ui.toast('policy expired: ' + label)
-    })
-    policyTimers.set(label, { expiresAt: Date.now() + ttlMs, revert, timer })
-  }
+async function applyPolicy($: any, argv: string[], ttlMs?: number) {
+  const command = ttlMs ? ['allow-for', argv[1]!, String(ttlMs / 1000), ...argv.slice(2)] : argv
+  const r = await runPolicy($, command)
   await update($, uiA, (u) => ({ ...u, policyMsg: r.ok ? 'applied: ' + argv.join(' ') : 'failed: ' + clip(r.out, 200) }))
   await loadPolicy($)
   return r
 }
 
-// God mode (lib/policy.ts GOD_MS): the policy from before the press, and the
-// timer that puts it back. Kept in the store too, so a reload of the mod
-// still ends it on time.
+// Timed god grants live in the policy backend. Earlier sessions and
+// the coordinator still have a saved policy to restore.
 // `coord`: the coordinator's default god (lib/coord.ts coordGodWanted): no
 // end time (until is Infinity in memory, 0 in the store), no question, and
 // no secret-read unlock, since that stamp is machine-wide and would reach
 // the workers too. It ends with /coord off or /god off.
-let god: { until: number; before: Policy; coord?: boolean; timer?: { cancel: () => void } } | undefined
+let god: { until: number; before: Policy; coord?: boolean; backend?: boolean; timer?: { cancel: () => void } } | undefined
 type GodSaved = { until: number; before: Policy; coord?: boolean }
 
 // `asked`: the person already said so (typed /god), so no second question.
-async function startGod($: any, minutes: number, asked = false) {
-  const before = (await read($, policyA)) as Policy | null
-  if (!before) return void $.ui.toast('policy not loaded yet')
+async function startGod($: any, minutes: number, asked = false): Promise<string | undefined> {
   let answer = asked ? 'allow everything' : 'cancel'
   if (!asked) {
     try {
-      answer = await $.ui.ask('Allow every capability (merge, prod EKS write, Slack to anyone, tmux outside this window, secret file reads …) for ' + minutes + ' minutes?', ['allow everything', 'cancel'])
+      answer = await $.ui.ask('Allow the session policy capabilities for ' + minutes + ' minutes?', ['allow everything', 'cancel'])
     } catch {
       answer = 'cancel'
     }
   }
   if (answer !== 'allow everything') return
-  const prior = god?.before ?? before
-  god?.timer?.cancel()
-  for (const argv of godArgvs()) await runPolicy($, argv)
-  const until = Date.now() + Math.min(minutes * 60_000, GOD_MAX_MS)
-  await godSecrets($, until)
-  god = { until, before: prior, timer: $.clock.after(until - Date.now(), () => void endGod($, 'time is up')) }
-  await $.store.set(K.god(sid), { until, before: prior })
-  await loadPolicy($)
-  await update($, uiA, (u) => ({ ...u, policyMsg: 'god mode until ' + hhmm(until) }))
-  $.ui.toast('⚡ god mode: everything allowed until ' + hhmm(until))
+  const status = await runPolicy($, ['show'])
+  if (!status.ok) {
+    const message = 'god mode not started: ' + clip(status.out || 'cannot read session policy', 200)
+    $.ui.toast(message)
+    return message
+  }
+  return changeTimedGod($, String(minutes * 60), 'god mode not started')
+}
+
+async function changeTimedGod($: any, duration: string, failure: string): Promise<string | undefined> {
+  const result = await runPolicy($, ['allow-for', 'god', duration])
+  if (!result.ok) {
+    const message = failure + ': ' + clip(result.out || 'policy backend refused the change', 200)
+    $.ui.toast(message)
+    return message
+  }
+  const policy = await loadPolicy($)
+  if ((duration !== 'off') !== Boolean(policy.godUntil) || policy.expires === undefined) {
+    if (duration === 'off' && god?.backend) god = undefined
+    const message = duration === 'off' ? 'god grant revoked; status unavailable' : 'god grant saved; status unavailable'
+    await update($, uiA, (u) => ({ ...u, policyMsg: message }))
+    $.ui.toast(message)
+    return message
+  }
+  const message = policy.godUntil ? 'god mode until ' + hhmm(policy.godUntil) : 'god mode ended'
+  await update($, uiA, (u) => ({ ...u, policyMsg: message }))
+  $.ui.toast(message)
 }
 
 // More time on a running god mode, one press: the person already agreed to
@@ -1170,6 +1190,7 @@ async function startGod($: any, minutes: number, asked = false) {
 async function extendGod($: any, minutes: number) {
   // The coordinator's god has no end to move.
   if (!god || god.coord) return
+  if (god.backend) return changeTimedGod($, String(minutes * 60), 'god mode not extended')
   const now = Date.now()
   const until = godExtended(god.until, now, minutes)
   const p = (await read($, policyA)) as Policy | null
@@ -1184,6 +1205,7 @@ async function extendGod($: any, minutes: number) {
 }
 
 async function endGod($: any, why: string) {
+  if (god?.backend) return changeTimedGod($, 'off', 'god mode not ended')
   const g = god ?? (((await $.store.get(K.god(sid))) ?? undefined) as GodSaved | undefined)
   god?.timer?.cancel()
   god = undefined
@@ -1208,8 +1230,10 @@ async function startCoordGod($: any) {
   // Read from the file: at session start the policy atom is not loaded yet.
   const p = await loadPolicy($)
   const before = saved?.before ?? p
+  const wasTimed = god?.backend === true
+  if (wasTimed && await changeTimedGod($, 'off', 'coordinator policy not started')) return
   god?.timer?.cancel()
-  if (!saved || !isGod(p)) for (const argv of godArgvs()) await runPolicy($, argv)
+  if (wasTimed || !saved || !isGod(p)) for (const argv of godArgvs()) await runPolicy($, argv)
   god = { until: Infinity, before, coord: true }
   await $.store.set(K.god(sid), { until: 0, before, coord: true })
   await loadPolicy($)
@@ -1227,8 +1251,7 @@ async function dropCoordGod($: any): Promise<Policy | undefined> {
   return before
 }
 
-// secret_read_guard is not a session_policy capability: god mode lifts it with
-// its own --all stamp, ending with god (lib/unlock.ts godSecretArgv).
+// Only older timed god sessions have a machine-wide secret-read stamp.
 async function godSecrets($: any, until: number) {
   if (!(await runQuiet($, godSecretArgv(home, (until - Date.now()) / 60_000)))) $.ui.toast('god mode: secret read unlock failed, secret files still ask')
 }
@@ -4989,11 +5012,12 @@ export function register(on: any, options: Record<string, unknown> = {}) {
     if ('error' in cmd) return { text: cmd.error }
     if (cmd.argv[0] === 'show' && !e.args.trim()) return openCockpit($, 'policy', e.presentation.columns, e.presentation.isFullscreen)
     if (cmd.argv[0] !== 'show' && !fromPerson) return { text: 'Policy changes only through /policy typed by a person.' }
-    const resolved = await resolvePolicyArgv($, cmd.argv, cmd.revert)
+    const resolved = await resolvePolicyArgv($, cmd.argv)
     if ('error' in resolved) return { text: resolved.error }
-    const r = cmd.argv[0] === 'show' ? await runPolicy($, ['show']) : await applyPolicy($, resolved.argv, cmd.ttlMs, resolved.revert)
+    const r = cmd.argv[0] === 'show' ? await runPolicy($, ['show']) : await applyPolicy($, resolved.argv, cmd.ttlMs)
+    if (!r.ok) return { text: 'failed: ' + clip(r.out, 200) }
     const p = await loadPolicy($)
-    return { text: (r.ok ? '' : 'failed: ') + badge(p) + (cmd.ttlMs ? ' · reverts in ' + Math.round(cmd.ttlMs / 60000) + 'm' : '') }
+    return { text: badge(p) + (cmd.ttlMs ? ' · expires in ' + Math.round(cmd.ttlMs / 60000) + 'm' : '') }
   })
 
   on('command.run', { command: 'god' }, async ($: any, e: any) => {
@@ -5002,15 +5026,15 @@ export function register(on: any, options: Record<string, unknown> = {}) {
     if (e.origin?.kind !== 'composer') return { text: 'God mode only through /god typed by a person.' }
     const arg = String(e.args ?? '').trim().toLowerCase()
     if (arg === 'off' || arg === 'end') {
-      if (!god) return { text: 'god mode is not on' }
-      await endGod($, 'ended by you')
-      return { text: 'god mode ended: policy put back' }
+      if (!god) await loadPolicy($)
+      const error = god ? await endGod($, 'ended by you') : await changeTimedGod($, 'off', 'god mode not ended')
+      return { text: error ?? 'god mode ended' }
     }
     const minutes = parseGodMinutes(arg)
     if (minutes === undefined) return { text: 'usage: /god [15|30|60 | 45m | 8h | off] (at most 8h)' }
     if (god?.coord) return { text: '⚡ god mode is on as the coordinator default, with no end · /god off ends it' }
-    if (god) await extendGod($, minutes)
-    else await startGod($, minutes, true)
+    const error = god ? await extendGod($, minutes) : await startGod($, minutes, true)
+    if (error) return { text: error }
     return { text: god ? '⚡ god mode until ' + hhmm(god.until) + ' · /god off ends it' : 'god mode not started' }
   })
 
@@ -5833,8 +5857,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
 
     // policy
     const p = (await read($, policyA)) as Policy | null
-    const timers: Record<string, number> = {}
-    for (const [k, v] of policyTimers) timers[k] = v.expiresAt
+    const timers = p?.expires ?? {}
     if (id === 'auth') {
       return wrap(
         renderAuthTab(E, {
@@ -6077,7 +6100,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
       },
       onUnscope: (cap: Cap, scope) => void applyPolicy($, ['inherit', cap, cap === 'gh_merge' ? '--repo' : '--scope', scope]),
       labels: await slackLabels($),
-      onTimed: (cap: Cap, minutes) => void applyPolicy($, ['allow', cap], minutes * 60_000, ['inherit', cap]),
+      onTimed: (cap: Cap, minutes) => void applyPolicy($, ['allow', cap], minutes * 60_000),
       // A finite number: the coordinator's god has no end (Infinity), and a
       // view prop may go through JSON.
       god: god?.coord ? Number.MAX_SAFE_INTEGER : god?.until,
@@ -6104,7 +6127,7 @@ export function register(on: any, options: Record<string, unknown> = {}) {
       // Write access is the one a guard suggests timing; a press grants it for 15m.
       onHint: (h) => {
         const cmd = parsePolicyArgs('allow ' + h.cap + ' ' + h.scope + (h.cap === 'prod_eks_write' ? ' 15m' : ''))
-        if ('argv' in cmd) void applyPolicy($, cmd.argv, cmd.ttlMs, cmd.revert)
+        if ('argv' in cmd) void applyPolicy($, cmd.argv, cmd.ttlMs)
       },
     })
     const routeNode = renderRoute(E, { settings: routeSettings(p?.caps), last: ((await read($, routeA)) as { last?: RouteDecision }).last })

@@ -1,6 +1,7 @@
 // Engine-backed tests for the hooks module. Run with `claude plugin test`
 // (needs the hooks-modules rollout on; `bun test` skips this file).
 import { expect, mock, test } from 'claude-code/testing'
+import { CAPS, parsePolicy } from '../hooks/lib/policy'
 
 // Common stubs for what session.start touches.
 const TEST_ORG = JSON.stringify({
@@ -13,7 +14,7 @@ const TEST_ORG = JSON.stringify({
   argocdDomains: { 'tools.acme.io': '', 'edge.acme.io': ' (edge)' },
 })
 
-function baseStubs(on: any, opts: { pane?: string; policyJson?: string; policyBox?: { json: string }; files?: Record<string, string>; written?: Record<string, string>; run?: (argv: string[]) => { code: number; out: string; err?: string } | undefined; runs?: string[][]; store?: Record<string, unknown>; route?: string | (() => string); fork?: string; windows?: string; reach?: () => boolean; submitted?: string[]; failSubmit?: { left: number }; submitResult?: (e: any) => unknown; peer?: (e: any) => unknown; writeBack?: boolean; toasts?: string[]; usage?: (argv: string[]) => { code: number; out: string; err?: string }; status?: string; goal?: unknown; attention?: (req: any) => unknown; mtime?: (path: string) => number | undefined; seen?: (e: any) => void; bytes?: Record<string, string> } = {}) {
+function baseStubs(on: any, opts: { pane?: string; policyJson?: string; policyBox?: { json: string }; policyTime?: () => number; files?: Record<string, string>; written?: Record<string, string>; run?: (argv: string[]) => { code: number; out: string; err?: string } | undefined; runs?: string[][]; store?: Record<string, unknown>; route?: string | (() => string); fork?: string; windows?: string; reach?: () => boolean; submitted?: string[]; failSubmit?: { left: number }; submitResult?: (e: any) => unknown; peer?: (e: any) => unknown; writeBack?: boolean; toasts?: string[]; usage?: (argv: string[]) => { code: number; out: string; err?: string }; status?: string; goal?: unknown; attention?: (req: any) => unknown; mtime?: (path: string) => number | undefined; seen?: (e: any) => void; bytes?: Record<string, string> } = {}) {
   const runs = opts.runs ?? []
   on('session.start', () => ({ cwd: '/work' }))
   on('env.get', (_$: any, e: any) => ({ value: e.name === 'HOME' ? '/home/u' : e.name === 'TMUX_PANE' ? opts.pane : undefined }))
@@ -26,6 +27,7 @@ function baseStubs(on: any, opts: { pane?: string; policyJson?: string; policyBo
     return { value: undefined }
   })
   const policyText = () => opts.policyBox?.json ?? opts.policyJson
+  let timedGodUntil: number | undefined
   // The made-up organisation the lib tests use (lib/org.ts), unless a test
   // brings its own org.json.
   const fileFor = (path: string) => {
@@ -53,6 +55,25 @@ function baseStubs(on: any, opts: { pane?: string; policyJson?: string; policyBo
     runs.push(e.argv)
     const own = opts.run?.(e.argv)
     if (own) return { value: { exitCode: own.code, stdout: own.out, stderr: own.err ?? '', isStdoutTruncated: false, isStderrTruncated: false } }
+    if (String(e.argv[1] ?? '').endsWith('session_policy.py')) {
+      const now = opts.policyTime?.() ?? Date.now()
+      if (e.argv[2] === 'allow-for' && e.argv[3] === 'god') {
+        timedGodUntil = e.argv[4] === 'off' ? 0 : Math.max(timedGodUntil ?? 0, now) + Number(e.argv[4]) * 1000
+      }
+      if (e.argv[2] === 'snapshot' && timedGodUntil !== undefined) {
+        const before = parsePolicy(policyText())
+        const active = timedGodUntil > now
+        const expiresAt = Math.floor(timedGodUntil / 1000)
+        const effective = active ? Object.fromEntries(CAPS.map((cap) => [cap, 'allow'])) : before.caps
+        const snapshot = {
+          policy: JSON.parse(policyText() ?? '{}'),
+          effective,
+          scopes: before.scopes,
+          temporary_allows: active ? CAPS.map((capability) => ({ capability, scope: '', grant: 'god', expires_at: expiresAt })) : [],
+        }
+        return { value: { exitCode: 0, stdout: JSON.stringify(snapshot), stderr: '' } }
+      }
+    }
     if (opts.status !== undefined && e.argv[0] === 'ccproxy' && e.argv[1] === 'status') {
       return { value: { exitCode: 0, stdout: opts.status, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
@@ -92,6 +113,10 @@ function baseStubs(on: any, opts: { pane?: string; policyJson?: string; policyBo
   on('session.send', (_$: any, e: any) => opts.peer?.(e) ?? { isDelivered: false, reason: 'no live session' })
   return runs
 }
+
+const policyWrites = (runs: string[][]) => runs
+  .filter((a) => String(a[1] ?? '').endsWith('session_policy.py') && a[2] !== 'show' && a[2] !== 'snapshot')
+  .map((a) => a.slice(2).join(' '))
 
 // rm and mv over a test's files, as the inbox takes and removes its file.
 const fsRun = (files: Record<string, string>) => (a: string[]) => {
@@ -742,9 +767,10 @@ test('the policy pane draws a row per capability and applies a mode', async ($, 
   await ui.unmount()
 })
 
-test('god mode: one press allows every capability after a confirm, and the policy from before comes back when it ends or on its time', async ($, on) => {
+test('god mode: the cockpit asks before requesting a grant and displays backend expiry', async ($, on) => {
   const box = { json: JSON.stringify({ mode: 'pr-merge', capabilities: {}, gh_merge_repos: ['acme/infra'] }) }
-  const runs = baseStubs(on, { policyBox: box })
+  let backendNow = Date.now()
+  const runs = baseStubs(on, { policyBox: box, policyTime: () => backendNow })
   const answers = ['cancel', 'allow everything', 'allow everything']
   // $.ui.ask is AskUserQuestion's tool.call: the person's choice comes back as its answer.
   on('tool.call', (_$: any, e: any) => (e.tool === 'AskUserQuestion' ? ({ result: { answers: { [e.questions?.[0]?.question ?? '']: answers.shift() } } } as any) : ({ result: {} } as any)))
@@ -753,30 +779,28 @@ test('god mode: one press allows every capability after a confirm, and the polic
   await $.session.start({ surface: null, isInteractive: true, cwd: '/work' })
   const ui = await $.ui.mount<'terminal', 'Pane'>({ ...COCKPIT, surface: 'terminal' } as any)
   await ui.press({ key: 'cockpit-policy' })
-  const policyRuns = () => runs.filter((a) => String(a[1] ?? '').endsWith('session_policy.py')).map((a) => a.slice(2).join(' '))
+  const policyRuns = () => policyWrites(runs)
   // Cancelled: nothing changes.
   await ui.press({ key: 'god-30' })
   expect(policyRuns().filter((a) => a.startsWith('allow'))).toEqual([])
   await ui.press({ key: 'god-30' })
-  for (const cap of ['gh_merge', 'prod_eks_access', 'prod_eks_write', 'slack_send', 'tmux_window_escape']) expect(policyRuns()).toContain('allow ' + cap)
-  // The guard file now says everything is allowed.
-  box.json = JSON.stringify({ mode: 'custom', capabilities: Object.fromEntries(['gh_merge', 'prod_eks_access', 'prod_eks_write', 'slack_send', 'auto_continue', 'auto_effort', 'auto_model', 'tmux_window_escape'].map((c) => [c, 'allow'])) })
+  expect(policyRuns()).toEqual(['allow-for god 1800'])
   await clock.advance(30_000)
-  expect(JSON.stringify(await ui.drawn())).toContain('GOD MODE · everything allowed')
-  // Ended by the person: the mode and the scope from before are put back.
+  expect(JSON.stringify(await ui.drawn())).toContain('GOD MODE · session grant')
+  // The backend removes only the named grant.
   const n = policyRuns().length
   await ui.press({ key: 'god-off' })
-  expect(policyRuns().slice(n)).toEqual(['mode pr-merge', 'allow gh_merge --repo acme/infra'])
-  // The stub CLI does not write: the file says what the restore made it.
-  box.json = JSON.stringify({ mode: 'pr-merge', capabilities: {}, gh_merge_repos: ['acme/infra'] })
+  expect(policyRuns().slice(n)).toEqual(['allow-for god off'])
   await clock.advance(30_000)
-  expect(JSON.stringify(await ui.drawn())).not.toContain('GOD MODE · everything allowed')
+  expect(JSON.stringify(await ui.drawn())).not.toContain('GOD MODE · session grant')
   // Again, and left alone: it ends by itself after its minutes.
   await ui.press({ key: 'god-15' })
-  expect(policyRuns().filter((a) => a === 'allow prod_eks_write')).toHaveLength(2)
+  expect(policyRuns()).toContain('allow-for god 900')
   const m = policyRuns().length
+  backendNow += 15 * 60_000 + 10
   await clock.advance(15 * 60_000 + 10)
-  expect(policyRuns().slice(m)).toEqual(['mode pr-merge', 'allow gh_merge --repo acme/infra'])
+  expect(policyRuns().slice(m)).toEqual([])
+  expect(JSON.stringify(await ui.drawn())).not.toContain('GOD MODE · session grant')
   await ui.unmount()
 })
 
@@ -788,28 +812,61 @@ test('god mode: /god starts it without a second question, + extends it with one 
   const clock = mock.clock(on)
   on('store.keys', () => ({ value: [] }))
   await $.session.start({ surface: null, isInteractive: true, cwd: '/work' })
-  const policyRuns = () => runs.filter((a) => String(a[1] ?? '').endsWith('session_policy.py')).map((a) => a.slice(2).join(' '))
+  const policyRuns = () => policyWrites(runs)
   // Not typed by a person: refused.
   const refused: any = await $.command.run({ command: 'god', args: '15', origin: { kind: 'prompt' }, presentation: { columns: 100, isFullscreen: false } } as any)
   expect(JSON.stringify(refused)).toContain('typed by a person')
   expect(policyRuns().filter((a) => a.startsWith('allow'))).toEqual([])
   const r: any = await $.command.run({ command: 'god', args: '15', origin: { kind: 'composer' }, presentation: { columns: 100, isFullscreen: false } } as any)
   expect(asked).toEqual([])
-  expect(policyRuns()).toContain('allow prod_eks_write')
+  expect(policyRuns()).toEqual(['allow-for god 900'])
   expect(JSON.stringify(r)).toContain('god mode until')
-  box.json = JSON.stringify({ mode: 'custom', capabilities: Object.fromEntries(['gh_merge', 'prod_eks_access', 'prod_eks_write', 'slack_send', 'auto_continue', 'auto_effort', 'auto_model', 'tmux_window_escape'].map((c) => [c, 'allow'])) })
   const ui = await $.ui.mount<'terminal', 'Pane'>({ ...COCKPIT, surface: 'terminal' } as any)
   await ui.press({ key: 'cockpit-policy' })
   await clock.advance(10 * 60_000)
   // 5m left; +30m makes it 35m, without a question.
   await ui.press({ key: 'god-ext-30' })
   expect(asked).toEqual([])
+  expect(policyRuns().at(-1)).toBe('allow-for god 1800')
   const m = policyRuns().length
   await clock.advance(30 * 60_000)
   expect(policyRuns().slice(m)).toEqual([])
   await $.command.run({ command: 'god', args: 'off', origin: { kind: 'composer' }, presentation: { columns: 100, isFullscreen: false } } as any)
-  expect(policyRuns().slice(m)).toEqual(['mode pr-merge', 'allow gh_merge --repo acme/infra'])
+  expect(policyRuns().slice(m)).toEqual(['allow-for god off'])
   await ui.unmount()
+})
+
+test('god mode reports a policy backend error without writing a grant', async ($, on) => {
+  const runs = baseStubs(on, { run: (argv) => argv[2] === 'show' ? { code: 2, out: '', err: 'policy backend unavailable' } : undefined })
+  const result = await $.command.run({ command: 'god', args: '', origin: { kind: 'composer' }, presentation: { columns: 100, isFullscreen: false } } as any)
+  expect(JSON.stringify(result)).toContain('god mode not started: policy backend unavailable')
+  expect(policyWrites(runs)).toEqual([])
+})
+
+test('god mode loads the policy on the first command before the cockpit starts', async ($, on) => {
+  const runs = baseStubs(on)
+  const result = await $.command.run({ command: 'god', args: '15', origin: { kind: 'composer' }, presentation: { columns: 100, isFullscreen: false } } as any)
+  expect(JSON.stringify(result)).toContain('god mode until')
+  expect(policyWrites(runs)).toEqual(['allow-for god 900'])
+})
+
+test('god mode reports a successful write when the status query fails and can still revoke', async ($, on) => {
+  const runs = baseStubs(on, { run: (argv) => argv[2] === 'snapshot' ? { code: 2, out: '', err: 'status unavailable' } : undefined })
+  const command = { command: 'god', origin: { kind: 'composer' }, presentation: { columns: 100, isFullscreen: false } }
+  const onResult = await $.command.run({ ...command, args: '15' } as any)
+  expect(JSON.stringify(onResult)).toContain('god grant saved; status unavailable')
+  const offResult = await $.command.run({ ...command, args: 'off' } as any)
+  expect(JSON.stringify(offResult)).toContain('god grant revoked; status unavailable')
+  expect(policyWrites(runs)).toEqual(['allow-for god 900', 'allow-for god off'])
+})
+
+test('a human timed policy grant goes to the backend as an expiring grant', async ($, on) => {
+  const runs = baseStubs(on)
+  const event = { command: 'policy', args: 'allow merge example/project 15m', presentation: { columns: 100, isFullscreen: false } }
+  await $.command.run({ ...event, origin: { kind: 'prompt' } } as any)
+  expect(policyWrites(runs)).toEqual([])
+  await $.command.run({ ...event, origin: { kind: 'composer' } } as any)
+  expect(policyWrites(runs)).toEqual(['allow-for gh_merge 900 --repo example/project'])
 })
 
 test('a scope the policy guard blocked is offered on the Policy tab and granted with one press', async ($, on) => {
@@ -821,7 +878,7 @@ test('a scope the policy guard blocked is offered on the Policy tab and granted 
   const ui = await $.ui.mount({ ...COCKPIT, surface: 'terminal' } as any)
   await ui.press({ key: 'cockpit-policy' })
   await ui.press({ key: 'hint-prod_eks_write-main-prod-apne2/kube-system' })
-  expect(runs.some((a) => a.slice(-4).join(' ') === 'allow prod_eks_write --scope main-prod-apne2/kube-system')).toBe(true)
+  expect(policyWrites(runs)).toContain('allow-for prod_eks_write 900 --scope main-prod-apne2/kube-system')
   await ui.unmount()
 })
 
@@ -3255,7 +3312,7 @@ test('an alert thread the person pastes starts RCA mode: grants, a card, and end
   on('store.keys', () => ({ value: [] }))
   await $.session.start({ surface: null, isInteractive: true, cwd: '/work' })
   await clock.advance(0)
-  const policyRuns = () => runs.filter((a) => String(a[1] ?? '').endsWith('session_policy.py')).map((a) => a.slice(2).join(' '))
+  const policyRuns = () => policyWrites(runs)
   // A prompt Claude or a plugin submits never grants anything.
   await $.prompt.submit({ text: 'look https://acme.slack.com/archives/C0ALERTS001/p1792012815915499', origin: { kind: 'plugin', name: 'x' }, wait: false } as any)
   expect(policyRuns().filter((r) => r.startsWith('allow') || r.startsWith('mode'))).toEqual([])
@@ -3943,7 +4000,7 @@ test('coordinator: /coord on makes it god with no end and no question; /god off 
   on('store.keys', () => ({ value: [] }))
   on('session.end', (_$: any, e: any) => ({ sessionId: e.sessionId }))
   await $.session.start({ surface: null, isInteractive: true, cwd: '/work' })
-  const policyRuns = () => runs.filter((a) => String(a[1] ?? '').endsWith('session_policy.py') && a[2] !== 'show').map((a) => a.slice(2).join(' '))
+  const policyRuns = () => policyWrites(runs)
   const secretRuns = () => runs.filter((a) => String(a[1] ?? '').endsWith('secret_read_unlock.py'))
   const cmd = (command: string, args: string) => $.command.run({ command, args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any) as any
   const ledger = () => JSON.parse(written['/home/u/.claude/state/office/coord/sid-1.json']!)
@@ -3999,7 +4056,7 @@ test('coordinator: after a reload the default god is taken back as it was, with 
   on('store.keys', () => ({ value: [] }))
   on('session.end', (_$: any, e: any) => ({ sessionId: e.sessionId }))
   await $.session.start({ surface: null, isInteractive: true, cwd: '/work' })
-  const policyRuns = () => runs.filter((a) => String(a[1] ?? '').endsWith('session_policy.py') && a[2] !== 'show').map((a) => a.slice(2).join(' '))
+  const policyRuns = () => policyWrites(runs)
   // Already god in the file: nothing to run, and no expiry put it back.
   await clock.advance(60 * 60_000)
   expect(policyRuns()).toEqual([])
@@ -4032,7 +4089,7 @@ test('coordinator: a timed /god already on becomes the coordinator default on /c
   on('store.keys', () => ({ value: [] }))
   on('session.end', (_$: any, e: any) => ({ sessionId: e.sessionId }))
   await $.session.start({ surface: null, isInteractive: true, cwd: '/work' })
-  const policyRuns = () => runs.filter((a) => String(a[1] ?? '').endsWith('session_policy.py') && a[2] !== 'show').map((a) => a.slice(2).join(' '))
+  const policyRuns = () => policyWrites(runs)
   const cmd = (command: string, args: string) => $.command.run({ command, args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any) as any
   await cmd('god', '15')
   box.json = JSON.stringify({ mode: 'custom', capabilities: Object.fromEntries(['gh_merge', 'prod_eks_access', 'prod_eks_write', 'slack_send', 'auto_continue', 'auto_effort', 'auto_model', 'tmux_window_escape'].map((c) => [c, 'allow'])) })

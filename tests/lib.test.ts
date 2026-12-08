@@ -25,7 +25,7 @@ import { ROUTE_OFF, cacheGate, decide, resolveModel, routeLabel } from '../hooks
 import { WEB_ANCHOR, engineForUrl, engineOfTarget, parseEngine, parseEngineRules, fuzzyScore, urlFuzzy, urlPicks, urlsIn, keyBytes, sgrMouse, sgrWheel, toHex, urlFromInput } from '../hooks/lib/web'
 import { isKnownTime, parseStamps, rebuild, transcriptPath } from '../hooks/lib/backfill'
 import { agentFlow, flowOf, paragraphs } from '../hooks/lib/flow'
-import { CAPS, GOD_MAX_MS, GOD_MS, badge, godArgvs, godExtended, isGod, parseGodMinutes, hintsFromBlock, hintsFromCommand, isProdContext, isSelfGrant, parseChannelSearch, parsePolicy, parsePolicyArgs, parseUserSearch, scopeHints, slackTargetKind } from '../hooks/lib/policy'
+import { CAPS, GOD_MAX_MS, GOD_MS, badge, godArgvs, godExtended, isGod, parseGodMinutes, hintsFromBlock, hintsFromCommand, isProdContext, isSelfGrant, parseChannelSearch, parsePolicy, parsePolicyArgs, parseUserSearch, policySnapshot, scopeHints, slackTargetKind } from '../hooks/lib/policy'
 import { checkVerdict, ghAccountFor, ghAsAccount, ghAsAccountDeny, gitopsFromComments, graphqlQuery, needLabel, needsAttention, parseGraphql, prLine, repoFromGh, repoFromRemote } from '../hooks/lib/prs'
 import { answerFiles, dropUnsourcedTickets, IN_ANSWER, isMade, mergeOutputs, outputKeysToDrop, slackOutputs, textOutputs, ticketOutputs, toolOutputs } from '../hooks/lib/record'
 import { clientItems, navItems, navTarget, skipHidden } from '../hooks/lib/nav'
@@ -110,14 +110,31 @@ test('policy: parse file, badge, and /policy arguments', async () => {
   expect(timed).toEqual({
     argv: ['allow', 'gh_merge', '--repo', 'acme/infra-k8s'],
     ttlMs: 900000,
-    revert: ['inherit', 'gh_merge', '--repo', 'acme/infra-k8s'],
   })
   expect(parsePolicyArgs('allow prod-w main-prod-apne2/kube-system')).toEqual({
     argv: ['allow', 'prod_eks_write', '--scope', 'main-prod-apne2/kube-system'],
     ttlMs: undefined,
-    revert: undefined,
   })
   expect('error' in parsePolicyArgs('allow nope')).toBe(true)
+})
+
+test('policy snapshot separates effective grants from permanent policy', () => {
+  const result = policySnapshot(JSON.stringify({
+    policy: { capabilities: { gh_merge: 'block' }, gh_merge_repos: ['example/permanent'] },
+    effective: { gh_merge: 'allow' },
+    scopes: { gh_merge: ['example/permanent', 'example/timed'], slack_send: [] },
+    temporary_allows: [
+      { capability: 'gh_merge', scope: '', grant: 'god', expires_at: 1600 },
+      { capability: 'gh_merge', scope: 'example/timed', expires_at: 1700 },
+    ],
+  }))
+  expect(result?.caps.gh_merge).toBe('allow')
+  expect(result?.explicit.gh_merge).toBe('block')
+  expect(result?.baseScopes?.gh_merge).toEqual(['example/permanent'])
+  expect(result?.scopes.gh_merge).toEqual(['example/permanent', 'example/timed'])
+  expect(result?.scopes.slack_send).toBeUndefined()
+  expect(result?.godUntil).toBe(1600000)
+  expect(result?.expires).toEqual({ 'gh_merge example/timed': 1700000 })
 })
 
 test('auth: expiry states, gh status parsing, credential mapping', async () => {

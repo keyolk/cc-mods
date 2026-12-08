@@ -139,12 +139,12 @@ export function renderPolicy(els: Els, v: PolicyView): Node {
                 columnGap: 2,
                 flexWrap: 'wrap',
                 children: [
-                  Text({ bold: true, color: C.bad, children: ['⚡ GOD MODE · everything allowed · ' + (v.godCoord ? 'coordinator default, no end' : Math.ceil((v.god! - v.now) / 60_000) + 'm left')] }),
+                  Text({ bold: true, color: C.bad, children: ['⚡ GOD MODE · session grant · ' + (v.godCoord ? 'coordinator default, no end' : Math.ceil((v.god! - v.now) / 60_000) + 'm left')] }),
                   ...(v.onGodExtend && !v.godCoord ? GOD_EXTEND_MINUTES.map((m) => Button({ key: 'god-ext-' + m, label: 'god +' + m + 'm', onPress: () => v.onGodExtend!(m), children: [Text({ bold: true, children: [' +' + m + 'm '] })] })) : []),
                   Button({ key: 'god-off', label: 'end god mode', onPress: () => v.onGod!(), variant: 'primary', children: [Text({ children: ['✕ end now'] })] }),
                 ],
               }),
-              Text({ color: C.muted, children: [v.godCoord ? 'on while coordinator mode is on · ends with /god off or /coord off; the coordinator policy comes back' : '+ adds time without asking (at most 8h ahead) · the policy from before comes back when it ends · /god off'] }),
+              Text({ color: C.muted, children: [v.godCoord ? 'on while coordinator mode is on · ends with /god off or /coord off; the coordinator policy comes back' : '+ adds time (at most 8h ahead) · expiry removes this session grant · /god off'] }),
             ]
           : [
               Box({
